@@ -1,0 +1,86 @@
+[project]
+name = "selfplay2perfect"
+version = "0.0.2"
+description = "Play2Perfect, with self play"
+authors = [
+    { name = "Phil Wang", email = "lucidrains@gmail.com" }
+]
+readme = "README.md"
+requires-python = ">= 3.10"
+license = { file = "LICENSE" }
+keywords = [
+    'artificial intelligence',
+    'deep learning',
+    'reinforcement learning',
+    'self play',
+    'dexterous manipulation'
+]
+
+classifiers=[
+    'Development Status :: 4 - Beta',
+    'Intended Audience :: Developers',
+    'Topic :: Scientific/Engineering :: Artificial Intelligence',
+    'License :: OSI Approved :: MIT License',
+    'Programming Language :: Python :: 3.10',
+]
+
+dependencies = [
+    "einops>=0.8.2",
+    "env-ssl-wrapper>=0.6.0",
+    "mean-conc-beta>=0.2.9",
+    "torch>=2.5",
+    "torch-einops-utils>=0.1.36",
+    "x-mlps-pytorch>=0.6.7",
+    "x-ppo>=0.0.22",
+]
+
+[project.urls]
+Homepage = "https://pypi.org/project/selfplay2perfect/"
+Repository = "https://github.com/lucidrains/selfplay2perfect"
+
+[project.optional-dependencies]
+examples = [
+    "fire",
+]
+env = [
+    "mujoco>=3.13",
+    "mujoco-warp",
+    "warp-lang>=1.15",
+    "Pillow",
+    "PyYAML>=6.0",
+    "fire",
+]
+test = [
+    "pytest"
+]
+
+[tool.pytest.ini_options]
+pythonpath = [
+    ".",
+    "../env-ssl-wrapper"
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.rye]
+managed = true
+dev-dependencies = []
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["selfplay2perfect"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/selfplay2perfect",
+    "/configs",
+    "/play2perfect_env.py",
+    "/play2perfect_core.py",
+    "/pyproject.toml",
+    "/README.md",
+    "/LICENSE"
+]
