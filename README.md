@@ -11,84 +11,33 @@ $ pip install selfplay2perfect
 ## usage
 
 ```python
-import torch
 from selfplay2perfect import (
     ActorCritic,
-    PointCloudEncoder,
-    SAPG,
-    SuccessCriteria,
     PickAndPlaceCurriculum,
-    MultiAgentMetaConfigSGS,
-    make_single_arm,
+    PointCloudEncoder,
+    Population,
     make_single_arm_env,
-    rollout_single_arm,
-    TOOL_TYPES
+    train
 )
 
-# single-arm 29-dof kuka + sharpa task across 12 tools
-# ('hammer', 'screwdriver', 'marker', 'spatula', 'eraser', 'brush', 'pipette', 'mallet', 'wrench', 'chisel', 'scalpel', 'roller')
-
-task = make_single_arm(tool = 'hammer', goal_tier = 0)
-obs = task.reset(tool = 'spatula', goal_tier = 1)
-
-# vectorized single-arm real mujoco + sim2real rl environment
-
-env = make_single_arm_env(
-    num_envs = 64,
-    tool = 'wrench',
-    goal_tier = 0,
-    use_sim2real = True
-)
-
-obs_dict, _ = env.reset()
-
-# alphanist sensory-fused actor-critic + sapg
-
-agent = ActorCritic(
+model = ActorCritic(
     dim_obs = 46,
     dim_action = 29,
     dim_priv_obs = 8,
     num_blocks = 4,
+    dim_scene_embed = 96,
+    dim_embed = 192,
     scene_encoder = PointCloudEncoder(dim_point = 6, dim_hidden = 128, dim_embed = 96)
 )
 
-sapg = SAPG(
-    agent,
-    num_blocks = 4
+policy = train(
+    Population(model, size = 4),                                      # or just `model`
+    curriculum = PickAndPlaceCurriculum(ladder_size = 55, native_size = 11),
+    self_play = False,
+    envs = make_single_arm_env(num_envs = 64, use_sim2real = True)    # one env or many
 )
 
-# binary success criteria + hierarchical sgs curriculum
-
-criteria = SuccessCriteria(
-    pos_tolerance = 0.038,
-    rot_tolerance = 2.40,
-    dwell_steps = 3,
-    min_finger_contacts = 2
-)
-
-curriculum = PickAndPlaceCurriculum(
-    ladder_size = 55,
-    native_size = 11,
-    hierarchical = True
-)
-
-# multi-agent meta-sgs curriculum for adversarial self-play
-
-meta_sgs = MultiAgentMetaConfigSGS()
-batch = meta_sgs.sample(batch_size = 32)
-```
-
-## train
-
-```shell
-# single-arm 3d pick-and-place across all 12 tools (or pass --tool=hammer --goal_tier=0)
-$ uv run train_pick_place.py
-
-# two-player 3d adversarial snatch-and-place self-play
-$ uv run train_adversarial_pick_place.py
-
-# dexterous play pretraining
-$ uv run train_play.py
+# policy.pt
 ```
 
 ## citations

@@ -70,8 +70,14 @@ from selfplay2perfect.curriculum import (
     mirror_3d_xy
 )
 
+from selfplay2perfect.trainer import (
+    Population,
+    load_policy,
+    train
+)
 
-_SINGLE_ARM_EXPORTS = {
+
+_LAZY_EXPORTS = {
     'TOOL_TYPES': ('play2perfect_core', 'TOOL_TYPES'),
     'PickTask': ('play2perfect_core', 'PickTask'),
     'make_single_arm': ('play2perfect_core', 'make_single_arm'),
@@ -81,13 +87,16 @@ _SINGLE_ARM_EXPORTS = {
     'VectorPickPlaceEnv': ('train_pick_place', 'VectorPickPlaceEnv'),
     'make_single_arm_env': ('train_pick_place', 'make_single_arm_env'),
     'make_single_arm_agent': ('train_pick_place', 'make_single_arm_agent'),
-    'rollout_single_arm': ('train_pick_place', 'rollout_single_arm')
+    'rollout_single_arm': ('train_pick_place', 'rollout_single_arm'),
+    'VectorAdversarialPickPlaceEnv': ('train_adversarial_pick_place', 'VectorAdversarialPickPlaceEnv'),
+    'make_adversarial_env': ('train_adversarial_pick_place', 'make_adversarial_env'),
+    'make_adversarial_agent': ('train_adversarial_pick_place', 'make_adversarial_agent')
 }
 
 def __getattr__(name: str):
-    if name in _SINGLE_ARM_EXPORTS:
+    if name in _LAZY_EXPORTS:
         import importlib
-        mod_name, attr_name = _SINGLE_ARM_EXPORTS[name]
+        mod_name, attr_name = _LAZY_EXPORTS[name]
         return getattr(importlib.import_module(mod_name), attr_name)
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
