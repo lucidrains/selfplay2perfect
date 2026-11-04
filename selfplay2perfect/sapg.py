@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import math
 from typing import NamedTuple
 
 import torch
@@ -15,7 +16,12 @@ from x_ppo import (
     calc_gae,
     clipped_value_loss_fn,
     dones_to_masks,
+    hpo_actor_loss,
     ppo_actor_loss
+)
+from x_ppo.hpo import (
+    prepare_advantages,
+    resolve_grouped_mask
 )
 
 # helpers
@@ -136,6 +142,34 @@ class SAPGLoss(NamedTuple):
     value_loss: Tensor
     entropy_per_block: Tensor
 
+def one_sided_hpo_log_probs(
+    action_log_probs,
+    old_action_log_probs,
+    advantages,
+    eps_clip = 0.1,
+    mask = None,
+    normalize_advantages = True
+):
+    # clamp log_ratios to the one-sided Huber active window [target - eps, target] (A >= 0) or [target, target + eps] (A < 0)
+    # preserves exact HPO quadratic decay from 0 -> target while preventing multi-epoch overshoot from reversing the actor gradient
+    # or generating unbounded linear restoring gradients that starve the shared critic under global grad-norm clipping
+
+    group_mask = resolve_grouped_mask(advantages, action_log_probs, mask, -2)
+    norm_adv, _, _ = prepare_advantages(
+        advantages,
+        mask = group_mask,
+        normalize = normalize_advantages,
+        min_std = 1e-6
+    )
+
+    target = eps_clip * norm_adv.clamp(-2., 2.)
+    log_ratios = action_log_probs - old_action_log_probs
+
+    low = torch.where(norm_adv >= 0., torch.full_like(target, -eps_clip), target)
+    high = torch.where(norm_adv >= 0., target, torch.full_like(target, eps_clip))
+
+    return old_action_log_probs + log_ratios.clamp(min = low.detach(), max = high.detach())
+
 def per_block_ppo_loss(
     action_log_probs,
     old_action_log_probs,
@@ -143,17 +177,28 @@ def per_block_ppo_loss(
     block_ids,
     num_blocks,
     eps_clip = 0.1,
-    normalize_advantages = True
+    normalize_advantages = True,
+    use_hpo = True
 ):
-    # one surrogate per block of the population - with a single block, this is plain ppo
+    # one surrogate per block of the population - with a single block, this is plain ppo / hpo
 
+    actor_loss_fn = hpo_actor_loss if use_hpo else ppo_actor_loss
     losses = []
 
     for block_index in range(num_blocks):
         mask = rearrange(block_ids == block_index, 'e -> e 1').expand_as(action_log_probs)
 
-        losses.append(ppo_actor_loss(
+        block_log_probs = one_sided_hpo_log_probs(
             action_log_probs,
+            old_action_log_probs,
+            advantages,
+            eps_clip = eps_clip,
+            mask = mask,
+            normalize_advantages = normalize_advantages
+        ) if use_hpo else action_log_probs
+
+        losses.append(actor_loss_fn(
+            block_log_probs,
             old_action_log_probs,
             advantages,
             eps_clip = eps_clip,
@@ -172,17 +217,50 @@ def leader_off_policy_loss(
     follower_advantages,
     num_samples,
     eps_clip = 0.1,
-    normalize_advantages = True
+    normalize_advantages = True,
+    use_hpo = True,
+    old_leader_log_prob = None,
+    chosen = None
 ):
-    # truncated importance sampling with mu = pi_leader / pi_follower, subsampled to the leader's on policy count
-    # the old log probs are shifted by log mu, so that the x-ppo ratio picks up the importance weight
+    # truncated importance sampling with mu = pi_leader(theta_0) / pi_follower(theta_0), subsampled to the leader's on policy count
+    # anchoring old_leader_log_prob at theta_0 before the multi-epoch loop preserves cumulative log_ratios across epochs for HPO
 
-    log_importance_weight = leader_log_prob.detach() - follower_log_prob.detach()
-    chosen = torch.randperm(leader_log_prob.shape[0], device = leader_log_prob.device)[:num_samples]
+    old_leader_log_prob = default(old_leader_log_prob, leader_log_prob.detach())
+    log_importance_weight = old_leader_log_prob - follower_log_prob.detach()
+
+    if not exists(chosen):
+        chosen = torch.randperm(leader_log_prob.shape[0], device = leader_log_prob.device)[:num_samples]
+
+    log_mu = log_importance_weight[chosen]
+    min_log_mu, max_log_mu = math.log(1. - eps_clip), math.log(1. + eps_clip)
+
+    if use_hpo:
+        adv = follower_advantages[chosen]
+        within_trust_region = (
+            ((adv >= 0.) & (log_mu <= max_log_mu)) |
+            ((adv < 0.) & (log_mu >= min_log_mu))
+        )
+        importance_weight = log_mu.clamp(min = -10., max = max_log_mu).exp() * within_trust_region.to(leader_log_prob.dtype)
+
+        bounded_leader_lp = one_sided_hpo_log_probs(
+            leader_log_prob[chosen],
+            old_leader_log_prob[chosen],
+            adv,
+            eps_clip = eps_clip,
+            normalize_advantages = normalize_advantages
+        )
+
+        return (importance_weight * hpo_actor_loss(
+            bounded_leader_lp,
+            old_leader_log_prob[chosen],
+            adv,
+            eps_clip = eps_clip,
+            normalize_advantages = normalize_advantages
+        )).mean()
 
     return ppo_actor_loss(
         leader_log_prob[chosen],
-        leader_log_prob.detach()[chosen] - log_importance_weight[chosen],
+        leader_log_prob.detach()[chosen] - log_mu.clamp(min = min_log_mu, max = max_log_mu),
         follower_advantages[chosen],
         eps_clip = eps_clip,
         normalize_advantages = normalize_advantages
@@ -205,7 +283,8 @@ class SAPG(nn.Module):
         critic_coef = 0.5,
         value_clip_range: float | None = None,
         normalize_advantages = True,
-        max_grad_norm = 1.
+        max_grad_norm = 1.,
+        use_hpo = True
     ):
         super().__init__()
         self.agent = agent
@@ -217,6 +296,7 @@ class SAPG(nn.Module):
         self.critic_coef = critic_coef
         self.value_clip_range = value_clip_range
         self.normalize_advantages = normalize_advantages
+        self.use_hpo = use_hpo
         self.max_grad_norm = max_grad_norm
 
         # where a continuing rollout picks up
@@ -240,7 +320,12 @@ class SAPG(nn.Module):
             for buffer in module.buffers()
         ], world = world)
 
-    def loss(self, experience):
+    def loss(
+        self,
+        experience,
+        old_leader_log_prob = None,
+        off_policy_chosen = None
+    ):
         # one pass over the rollout, the blocks split, the leader aggregating the followers
         # `update` sequences the passes - reach for this only to write your own loop
 
@@ -292,7 +377,8 @@ class SAPG(nn.Module):
             block_ids,
             num_blocks,
             eps_clip = self.clip_range,
-            normalize_advantages = self.normalize_advantages
+            normalize_advantages = self.normalize_advantages,
+            use_hpo = self.use_hpo
         ).mean()
 
         per_block_entropy = block_entropy(entropy, block_ids, num_blocks)
@@ -320,7 +406,10 @@ class SAPG(nn.Module):
                 rearrange(advantages[followers], 'e t -> (e t)'),
                 num_off_policy,
                 eps_clip = self.clip_range,
-                normalize_advantages = self.normalize_advantages
+                normalize_advantages = self.normalize_advantages,
+                use_hpo = self.use_hpo,
+                old_leader_log_prob = old_leader_log_prob,
+                chosen = off_policy_chosen
             )
 
         # shared critic over all of the data
@@ -344,8 +433,55 @@ class SAPG(nn.Module):
 
         assert epochs >= 1, f'epochs must be positive, got {epochs}'
 
+        experience.validate(num_blocks = self.num_blocks)
+
+        old_leader_log_prob = None
+        off_policy_chosen = None
+        followers = experience.block_ids != 0
+
+        if self.use_hpo or followers.any():
+            was_training = self.agent.training
+            self.agent.eval()
+
+            with torch.no_grad():
+                obs = experience.obs
+                time = experience.rewards.shape[-1]
+                aux = default(experience.aux, dict())
+
+                if self.use_hpo:
+                    lp0, *_ = self.agent.evaluate_actions(
+                        obs,
+                        experience.actions,
+                        priv_obs = experience.priv_obs,
+                        block_ids = experience.block_ids,
+                        **aux
+                    )
+                    experience = replace(experience, log_probs = lp0.detach())
+
+                if followers.any():
+                    follower_obs = obs[followers]
+                    follower_priv_obs = experience.priv_obs[followers] if exists(experience.priv_obs) else None
+                    follower_aux = {key: value[followers] for key, value in aux.items()}
+
+                    leader_lp0, *_ = self.agent.evaluate_actions(
+                        follower_obs,
+                        experience.actions[followers],
+                        priv_obs = follower_priv_obs,
+                        block_ids = 0,
+                        **follower_aux
+                    )
+                    old_leader_log_prob = rearrange(leader_lp0, 'e t -> (e t)').detach()
+                    num_off_policy = min(follower_obs.shape[0] * time, int((~followers).sum()) * time)
+                    off_policy_chosen = torch.randperm(old_leader_log_prob.shape[0], device = old_leader_log_prob.device)[:num_off_policy]
+
+            self.agent.train(was_training)
+
         for _ in range(epochs):
-            out = self.loss(experience)
+            out = self.loss(
+                experience,
+                old_leader_log_prob = old_leader_log_prob,
+                off_policy_chosen = off_policy_chosen
+            )
 
             opt.zero_grad()
             out.loss.backward()

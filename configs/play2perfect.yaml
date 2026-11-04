@@ -271,6 +271,11 @@ play:
     - spatula
     - eraser
     - brush
+    - mallet
+    - wrench
+    - chisel
+    - scalpel
+    - roller
     extra_types:
     - pipette
     default_types:
@@ -281,6 +286,11 @@ play:
     - eraser
     - brush
     - pipette
+    - mallet
+    - wrench
+    - chisel
+    - scalpel
+    - roller
     object_base_size: 0.04
     min_half: 0.007
     tiny: 0.0001
@@ -581,6 +591,151 @@ play:
       head_density:
       - 300.0
       - 600.0
+    - type: mallet
+      handle_min:
+      - 0.11
+      - 0.026
+      handle_max:
+      - 0.15
+      - 0.034
+      head_min:
+      - 0.028
+      - 0.052
+      - 0.032
+      head_max:
+      - 0.042
+      - 0.072
+      - 0.044
+      head_cyl_min:
+      - 0.036
+      - 0.038
+      head_cyl_max:
+      - 0.052
+      - 0.050
+      bulb_min:
+      - 0.016
+      - 0.028
+      bulb_max:
+      - 0.024
+      - 0.036
+      handle_density:
+      - 350.0
+      - 550.0
+      head_density:
+      - 900.0
+      - 1500.0
+    - type: wrench
+      handle_min:
+      - 0.10
+      - 0.026
+      - 0.018
+      handle_max:
+      - 0.15
+      - 0.036
+      - 0.026
+      head_min:
+      - 0.032
+      - 0.046
+      - 0.022
+      head_max:
+      - 0.048
+      - 0.064
+      - 0.032
+      bulb_min:
+      - 0.024
+      - 0.036
+      bulb_max:
+      - 0.036
+      - 0.048
+      handle_density:
+      - 500.0
+      - 800.0
+      head_density:
+      - 1000.0
+      - 1600.0
+    - type: chisel
+      handle_min:
+      - 0.095
+      - 0.028
+      handle_max:
+      - 0.135
+      - 0.036
+      head_min:
+      - 0.048
+      - 0.032
+      - 0.012
+      head_max:
+      - 0.068
+      - 0.044
+      - 0.018
+      bulb_min:
+      - 0.016
+      - 0.030
+      bulb_max:
+      - 0.024
+      - 0.038
+      handle_density:
+      - 400.0
+      - 650.0
+      head_density:
+      - 1000.0
+      - 1700.0
+    - type: scalpel
+      handle_min:
+      - 0.095
+      - 0.022
+      - 0.018
+      handle_max:
+      - 0.135
+      - 0.030
+      - 0.024
+      head_min:
+      - 0.036
+      - 0.012
+      - 0.008
+      head_max:
+      - 0.054
+      - 0.018
+      - 0.012
+      head_cyl_min:
+      - 0.016
+      - 0.020
+      head_cyl_max:
+      - 0.024
+      - 0.028
+      handle_density:
+      - 300.0
+      - 500.0
+      head_density:
+      - 700.0
+      - 1200.0
+    - type: roller
+      handle_min:
+      - 0.10
+      - 0.026
+      handle_max:
+      - 0.14
+      - 0.034
+      head_min: null
+      head_max: null
+      head_cyl_min:
+      - 0.038
+      - 0.038
+      head_cyl_max:
+      - 0.056
+      - 0.048
+      bulb_min:
+      - 0.030
+      - 0.034
+      bulb_max:
+      - 0.044
+      - 0.044
+      handle_density:
+      - 380.0
+      - 620.0
+      head_density:
+      - 650.0
+      - 1100.0
     pipette:
       mesh:
         url: https://raw.githubusercontent.com/autobio-bench/AutoBio/main/autobio/assets/tool/pipette.obj
@@ -694,6 +849,75 @@ play:
         - 0.95
         - 1.0
         - 1.05
+        mallet:
+        - 1.04
+        - 0.88
+        - 0.86
+        wrench:
+        - 0.86
+        - 0.96
+        - 1.12
+        chisel:
+        - 1.02
+        - 0.96
+        - 0.88
+        scalpel:
+        - 0.88
+        - 1.06
+        - 1.10
+        roller:
+        - 0.86
+        - 1.08
+        - 0.94
+      palettes:
+        eraser:
+          handle: [0.90, 0.38, 0.48, 1.0]
+          head: [0.30, 0.46, 0.68, 1.0]
+          bulb: [0.85, 0.88, 0.92, 1.0]
+        marker:
+          handle: [0.93, 0.94, 0.96, 1.0]
+          head: [0.86, 0.22, 0.24, 1.0]
+          bulb: [0.86, 0.22, 0.24, 1.0]
+        screwdriver:
+          handle: [0.92, 0.68, 0.14, 1.0]
+          head: [0.72, 0.77, 0.84, 1.0]
+          bulb: [0.22, 0.25, 0.30, 1.0]
+        spatula:
+          handle: [0.46, 0.26, 0.14, 1.0]
+          head: [0.22, 0.68, 0.65, 1.0]
+          bulb: [0.75, 0.78, 0.82, 1.0]
+        brush:
+          handle: [0.78, 0.54, 0.30, 1.0]
+          head: [0.24, 0.34, 0.56, 1.0]
+          bulb: [0.70, 0.72, 0.76, 1.0]
+        pipette:
+          handle: [0.86, 0.88, 0.92, 1.0]
+          head: [0.94, 0.96, 1.00, 1.0]
+          bulb: [0.35, 0.62, 0.88, 1.0]
+        hammer:
+          handle: [0.64, 0.36, 0.16, 1.0]
+          head: [0.34, 0.38, 0.44, 1.0]
+          bulb: [0.26, 0.28, 0.32, 1.0]
+        mallet:
+          handle: [0.74, 0.48, 0.25, 1.0]
+          head: [0.64, 0.20, 0.25, 1.0]
+          bulb: [0.30, 0.22, 0.20, 1.0]
+        wrench:
+          handle: [0.34, 0.44, 0.60, 1.0]
+          head: [0.58, 0.66, 0.78, 1.0]
+          bulb: [0.52, 0.60, 0.72, 1.0]
+        chisel:
+          handle: [0.68, 0.42, 0.20, 1.0]
+          head: [0.54, 0.60, 0.68, 1.0]
+          bulb: [0.80, 0.64, 0.22, 1.0]
+        scalpel:
+          handle: [0.28, 0.60, 0.74, 1.0]
+          head: [0.80, 0.85, 0.90, 1.0]
+          bulb: [0.62, 0.70, 0.78, 1.0]
+        roller:
+          handle: [0.26, 0.30, 0.36, 1.0]
+          head: [0.20, 0.64, 0.44, 1.0]
+          bulb: [0.20, 0.64, 0.44, 1.0]
   scene:
     model: play2perfect_play
     table:
@@ -813,6 +1037,9 @@ play:
 # Sparse overrides merged over `play` when PICK_CONFIG is built.
 pick:
   name: pick
+  action:
+    moving_average: 0.5
+    dof_speed_scale: 4.5
   scene:
     goal:
       pos:
@@ -884,8 +1111,8 @@ pick:
       yaw: 1.5707963267948966
       object_gap: 0.004
       goal_tier: 0
-      position_tolerance: 0.025
-      rotation_tolerance: 0.9
+      position_tolerance: 0.035
+      rotation_tolerance: 1.8
       dwell_steps: 10
     stages:
     - name: far
@@ -1010,8 +1237,7 @@ templates:
   pick_ghost_mesh.xml: |
     <geom name="ghost_$index" type="mesh" mesh="$mesh" size="$scale" rgba="$rgba" contype="0" conaffinity="0" group="2"/>
   pick_goal.xml: |
-    <body name="goal" pos="$pos" gravcomp="$gravcomp">
-      <freejoint name="goal_free"/>$ghost</body>
+    <body name="goal" pos="$pos" gravcomp="$gravcomp">$ghost</body>
   pick_shelf.xml: |
     <body name="shelf" pos="$pos">
       <geom name="shelf_top" type="box" size="$half" rgba="$rgba" friction="$friction"/>

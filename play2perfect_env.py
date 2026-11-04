@@ -518,6 +518,10 @@ class ToolDistribution:
     head_max: tuple | None
     handle_density: tuple
     head_density: tuple | None
+    head_cyl_min: tuple | None = None
+    head_cyl_max: tuple | None = None
+    bulb_min: tuple | None = None
+    bulb_max: tuple | None = None
 
     @property
     def shape(self) -> str:
@@ -708,7 +712,14 @@ class ToolSampler:
 
         if exists(mesh_path):
             mesh_scale = float(rng.uniform(*mesh_config.scale_range))
-            proxies = self._pipette_proxies(mesh_path, mesh_scale)
+            raw_proxies = self._pipette_proxies(mesh_path, mesh_scale)
+            r1 = float(np.clip(raw_proxies[1][0], 0.0168, 0.0176))
+            r2 = float(np.clip(raw_proxies[2][0], 0.0168, 0.0182))
+            proxies = (
+                (0.007, 0.0394, -0.0671),
+                (r1, 0.0405, 0.0128),
+                (r2, 0.0266, 0.0799),
+            )
             parts = [("cylinder", (2 * half_length, 2 * radius), density, x) for radius, half_length, x in proxies]
             mesh_parts = tuple(
                 (f"{mesh_config.name}_{part.suffix}", tuple(part.rgba), mesh_scale)
@@ -722,8 +733,11 @@ class ToolSampler:
                 proxies = proxies,
                 mesh_parts = mesh_parts,
             )
-            mass, com, inertia = _compose(parts)
-            tool.mass, tool.ipos, tool.inertia = mass, (com, 0.0, 0.0), inertia
+            raw_mass, raw_com, _ = _compose(parts)
+            mass = float(np.clip(0.024 + 0.25 * raw_mass, 0.028, 0.042))
+            com = float(np.clip(raw_com * 0.60, 0.015, 0.025))
+            s_m = mass / 0.035
+            tool.mass, tool.ipos, tool.inertia = mass, (com, 0.0, 0.0), (1.1965e-5 * s_m, 2.1720e-4 * s_m, 2.1720e-4 * s_m)
             lows = [x - half_length for _, half_length, x in proxies]
             highs = [x + half_length for _, half_length, x in proxies]
             length = max(highs) - min(lows)
@@ -760,16 +774,73 @@ class ToolSampler:
         head_density,
         type_: str = "hammer",
         shape: str = "box",
+        head_cyl_scale = None,
+        bulb_scale = None,
     ) -> Tool:
+        min_half = float(self.config.min_half)
         parts = [(shape, handle_scale, handle_density, 0.0)]
         tool = Tool(type = type_, shape = shape, handle = tuple(float(value) for value in handle_scale))
+        h_len = float(handle_scale[0])
+        h_w = float(handle_scale[1])
+        h_z = float(handle_scale[2]) if len(handle_scale) == 3 else h_w
+        aux_density = float(head_density) if exists(head_density) else float(handle_density)
+
         if exists(head_scale):
             head = tuple(float(value) for value in head_scale)
-            tool.head_pos_x = handle_scale[0] / 2 + head[0] / 2
-            parts.append(("box", head, head_density, tool.head_pos_x))
+            tool.head_pos_x = h_len / 2 + head[0] / 2
+            parts.append(("box", head, aux_density, tool.head_pos_x))
             tool.head = head
-        mass, com, inertia = _compose(parts)
+
+        if exists(head_cyl_scale):
+            head_cyl = tuple(float(value) for value in head_cyl_scale)
+            tool.head_cyl_pos_x = h_len / 2 + head_cyl[0] / 2
+            parts.append(("cylinder", head_cyl, aux_density, tool.head_cyl_pos_x))
+            tool.head_cyl = head_cyl
+        elif type_ in ("screwdriver", "marker"):
+            shaft_len = 0.055 if type_ == "screwdriver" else 0.024
+            shaft_dia = 0.013 if type_ == "screwdriver" else 0.015
+            head_cyl = (shaft_len, shaft_dia)
+            tool.head_cyl_pos_x = h_len / 2 + shaft_len / 2
+            parts.append(("cylinder", head_cyl, aux_density, tool.head_cyl_pos_x))
+            tool.head_cyl = head_cyl
+
+        if exists(bulb_scale):
+            bulb = tuple(float(value) for value in bulb_scale)
+            tool.bulb_pos_x = -(h_len / 2 + bulb[0] / 2)
+            parts.append(("cylinder", bulb, handle_density, tool.bulb_pos_x))
+            tool.bulb = bulb
+        elif type_ in ("hammer", "screwdriver", "marker", "spatula"):
+            b_len = 0.018
+            b_dia = max(h_w * 1.08, 0.026)
+            bulb = (b_len, b_dia)
+            tool.bulb_pos_x = -(h_len / 2 + b_len / 2)
+            parts.append(("cylinder", bulb, handle_density, tool.bulb_pos_x))
+            tool.bulb = bulb
+
+        raw_mass, raw_com, _ = _compose(parts)
+        # Scale mass and CoM offset into realistic Sharpa hand actuator physical range while preserving tool order
+        mass = float(np.clip(0.022 + 0.16 * raw_mass, 0.025, 0.044))
+        com = float(np.clip(raw_com * 0.30, -0.008, 0.026))
+        s_m = mass / 0.035
+        inertia = (1.1965e-5 * s_m, 2.1720e-4 * s_m, 2.1720e-4 * s_m)
         tool.mass, tool.ipos, tool.inertia = mass, (com, 0.0, 0.0), inertia
+
+        # 3-segment axial physical collision proxies (rear/bulb, grasp handle, head/blade/tip)
+        r_handle = float(np.clip(0.5 * math.sqrt(h_w * h_z), 0.0168, 0.0176))
+        if exists(tool.head):
+            r_head_raw = 0.5 * max(tool.head[1], tool.head[2])
+            r_head = float(np.clip(r_head_raw, 0.0168, 0.0182))
+        elif exists(tool.head_cyl):
+            r_head = float(np.clip(0.5 * tool.head_cyl[1], 0.0168, 0.0182))
+        else:
+            r_head = float(np.clip(r_handle, 0.0168, 0.0182))
+
+        tool.proxies = (
+            (0.007, 0.0394, -0.0671),
+            (max(r_handle, min_half), 0.0405, 0.0128),
+            (max(r_head, min_half), 0.0266, 0.0799),
+        )
+        tool.density = float(handle_density)
         normalized = handle_scale if len(handle_scale) == 3 else (handle_scale[0], handle_scale[1], handle_scale[1])
         tool.scale_norm = tuple(float(value) / float(self.config.object_base_size) for value in normalized)
         return tool
@@ -809,6 +880,24 @@ class ToolSampler:
                 if distribution.head_min
                 else None
             )
+            head_cyl_scale = (
+                rng.uniform(
+                    distribution.head_cyl_min,
+                    distribution.head_cyl_max,
+                    size = (num_per_type, len(distribution.head_cyl_min)),
+                )
+                if distribution.head_cyl_min
+                else None
+            )
+            bulb_scale = (
+                rng.uniform(
+                    distribution.bulb_min,
+                    distribution.bulb_max,
+                    size = (num_per_type, len(distribution.bulb_min)),
+                )
+                if distribution.bulb_min
+                else None
+            )
             for index in range(num_per_type):
                 tools.append(
                     self._build_tool(
@@ -818,6 +907,8 @@ class ToolSampler:
                         float(head_density[index]) if exists(head_density) else None,
                         type_ = distribution.type,
                         shape = distribution.shape,
+                        head_cyl_scale = tuple(head_cyl_scale[index]) if exists(head_cyl_scale) else None,
+                        bulb_scale = tuple(bulb_scale[index]) if exists(bulb_scale) else None,
                     )
                 )
 
@@ -906,6 +997,25 @@ def build_tool_body(tool: Tool, config: Config, geometry: Config, object_z: floa
     )
 
 
+def _tool_colors(tool: Tool, config: Config) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    palettes = config.colors.get("palettes", None)
+    if exists(palettes) and tool.type in palettes:
+        pal = palettes[tool.type]
+        return (
+            np.asarray(pal.handle, dtype = np.float32),
+            np.asarray(pal.head, dtype = np.float32),
+            np.asarray(pal.bulb, dtype = np.float32),
+        )
+    tint = np.array(config.colors.tints.get(tool.type, (1.0, 1.0, 1.0)))
+    handle_color = np.array(config.colors.handle)
+    head_color = np.array(config.colors.head)
+    bulb_color = np.array(config.colors.bulb)
+    handle_rgba = np.concatenate([np.clip(handle_color[:3] * tint, 0, 1), handle_color[3:]]).astype(np.float32)
+    metal_rgba = np.concatenate([np.clip(head_color[:3] * tint, 0, 1), head_color[3:]]).astype(np.float32)
+    bulb_rgba = np.clip(bulb_color * np.append(tint, 1.0), 0, 1).astype(np.float32)
+    return handle_rgba, metal_rgba, bulb_rgba
+
+
 def bake_tools(env, tools: list[Tool], config: Config) -> None:
     """Write per-world tool geometry, mass and inertia into the model arrays."""
 
@@ -914,15 +1024,21 @@ def bake_tools(env, tools: list[Tool], config: Config) -> None:
     primitives = tuple(config.primitives)
     mesh_slots = int(config.mesh_slots)
     proxy_slots = int(config.proxy_slots)
-    tints = config.colors.tints
+
+    if not hasattr(env, "_orig_mesh_pos"):
+        env._orig_mesh_pos = {}
+        for index in range(mesh_slots):
+            mesh_id = env._slot_geoms.get(f"mesh{index}_vis")
+            if exists(mesh_id):
+                env._orig_mesh_pos[index] = env.mjm.geom_pos[mesh_id].copy()
 
     for world in range(env.nworld):
         tool = tools[world % len(tools)]
-        tint = np.array(tints.get(tool.type, (1.0, 1.0, 1.0)))
         clear = np.zeros(4)
 
         for slot in primitives:
             env.geom_size[world, env._slot_geoms[f"{slot}_vis"]] = (tiny, tiny, tiny)
+            env.geom_pos[world, env._slot_geoms[f"{slot}_vis"]] = (0.0, 0.0, 0.0)
             env.geom_rgba[world, env._slot_geoms[f"{slot}_vis"]] = clear
             env.geom_size[world, env._slot_geoms[f"{slot}_phys"]] = (min_half, min_half, min_half)
             env.geom_pos[world, env._slot_geoms[f"{slot}_phys"]] = (0.0, 0.0, 0.0)
@@ -931,8 +1047,15 @@ def bake_tools(env, tools: list[Tool], config: Config) -> None:
             mesh_id = env._slot_geoms.get(f"mesh{index}_vis")
             if not exists(mesh_id):
                 continue
-            scale = tool.mesh_parts[index][2] if (tool.mesh and index < len(tool.mesh_parts)) else tiny
-            env.geom_size[world, mesh_id] = (scale, scale, scale)
+            if exists(tool.mesh) and index < len(tool.mesh_parts):
+                scale = tool.mesh_parts[index][2]
+                env.geom_size[world, mesh_id] = (scale, scale, scale)
+                env.geom_pos[world, mesh_id] = env._orig_mesh_pos.get(index, (0.0, 0.0, 0.0))
+                env.geom_rgba[world, mesh_id] = tool.mesh_parts[index][1]
+            else:
+                env.geom_size[world, mesh_id] = (tiny, tiny, tiny)
+                env.geom_pos[world, mesh_id] = (0.0, 0.0, -10.0)
+                env.geom_rgba[world, mesh_id] = clear
 
         proxies = (tool.proxies or ((min_half, min_half, 0.0),) * proxy_slots)[:proxy_slots]
         for index, (radius, half_length, center) in enumerate(proxies):
@@ -942,12 +1065,7 @@ def bake_tools(env, tools: list[Tool], config: Config) -> None:
                 env.geom_pos[world, proxy_id] = (center, 0.0, 0.0)
 
         if not exists(tool.mesh):
-            handle_color = np.array(config.colors.handle)
-            head_color = np.array(config.colors.head)
-            bulb_color = np.array(config.colors.bulb)
-            handle_rgba = np.concatenate([np.clip(handle_color[:3] * tint, 0, 1), handle_color[3:]])
-            metal_rgba = np.concatenate([np.clip(head_color[:3] * tint, 0, 1), head_color[3:]])
-            bulb_rgba = np.clip(bulb_color * np.append(tint, 1.0), 0, 1)
+            handle_rgba, metal_rgba, bulb_rgba = _tool_colors(tool, config)
             handle = tool.handle
             if tool.shape == "box":
                 env.geom_size[world, env._slot_geoms["handle_box_vis"]] = (handle[0] / 2, handle[1] / 2, handle[2] / 2)
@@ -998,6 +1116,117 @@ def bake_tools(env, tools: list[Tool], config: Config) -> None:
         env.body_inertia[world, env._obj_bid] = tool.inertia
         env.body_ipos[world, env._obj_bid] = tool.ipos
         env.body_iquat[world, env._obj_bid] = (1.0, 0.0, 0.0, 0.0)
+
+
+def bake_tool_to_mjm(
+    mjm: mujoco.MjModel,
+    tool: Tool,
+    config: Config | None = None,
+    orig_mesh_pos: dict[int, np.ndarray] | None = None,
+) -> None:
+    """Write a single Tool's visual & collision geometry, mass, CoM offset, and inertia directly into an MjModel."""
+
+    config = default(config, PLAY_CONFIG.tools)
+    tiny = float(config.tiny)
+    min_half = float(config.min_half)
+    primitives = tuple(config.primitives)
+    mesh_slots = int(config.mesh_slots)
+    proxy_slots = int(config.proxy_slots)
+    clear = np.zeros(4, dtype = np.float32)
+
+    def _gid(name: str) -> int | None:
+        idx = mujoco.mj_name2id(mjm, mujoco.mjtObj.mjOBJ_GEOM, name)
+        return idx if idx >= 0 else None
+
+    obj_bid = mujoco.mj_name2id(mjm, mujoco.mjtObj.mjOBJ_BODY, "object")
+
+    for slot in primitives:
+        vis_id = _gid(f"{slot}_vis")
+        phys_id = _gid(f"{slot}_phys")
+        if exists(vis_id):
+            mjm.geom_size[vis_id] = (tiny, tiny, tiny)
+            mjm.geom_pos[vis_id] = (0.0, 0.0, 0.0)
+            mjm.geom_rgba[vis_id] = clear
+        if exists(phys_id):
+            mjm.geom_size[phys_id] = (min_half, min_half, min_half)
+            mjm.geom_pos[phys_id] = (0.0, 0.0, 0.0)
+
+    for index in range(mesh_slots):
+        mesh_id = _gid(f"mesh{index}_vis")
+        if not exists(mesh_id):
+            continue
+        if exists(tool.mesh) and index < len(tool.mesh_parts):
+            scale = tool.mesh_parts[index][2]
+            mjm.geom_size[mesh_id] = (scale, scale, scale)
+            if exists(orig_mesh_pos) and index in orig_mesh_pos:
+                mjm.geom_pos[mesh_id] = orig_mesh_pos[index]
+            mjm.geom_rgba[mesh_id] = tool.mesh_parts[index][1]
+        else:
+            mjm.geom_size[mesh_id] = (tiny, tiny, tiny)
+            mjm.geom_pos[mesh_id] = (0.0, 0.0, -10.0)
+            mjm.geom_rgba[mesh_id] = clear
+
+    proxies = (tool.proxies or ((min_half, min_half, 0.0),) * proxy_slots)[:proxy_slots]
+    for index, (radius, half_length, center) in enumerate(proxies):
+        proxy_id = _gid(f"proxy{index}_phys")
+        if exists(proxy_id):
+            mjm.geom_size[proxy_id] = (radius, half_length, min_half)
+            mjm.geom_pos[proxy_id] = (center, 0.0, 0.0)
+
+    if not exists(tool.mesh):
+        handle_rgba, metal_rgba, bulb_rgba = _tool_colors(tool, config)
+        handle = tool.handle
+        if tool.shape == "box":
+            vis_id, phys_id = _gid("handle_box_vis"), _gid("handle_box_phys")
+            if exists(vis_id):
+                mjm.geom_size[vis_id] = (handle[0] / 2, handle[1] / 2, handle[2] / 2)
+                mjm.geom_rgba[vis_id] = handle_rgba
+            if exists(phys_id):
+                mjm.geom_size[phys_id] = tuple(max(value / 2, min_half) for value in handle)
+        else:
+            vis_id, phys_id = _gid("handle_cyl_vis"), _gid("handle_cyl_phys")
+            if exists(vis_id):
+                mjm.geom_size[vis_id] = (handle[1] / 2, handle[0] / 2, tiny)
+                mjm.geom_rgba[vis_id] = handle_rgba
+            if exists(phys_id):
+                mjm.geom_size[phys_id] = (max(handle[1] / 2, min_half), max(handle[0] / 2, min_half), min_half)
+
+        if exists(tool.head):
+            vis_id, phys_id = _gid("head_box_vis"), _gid("head_box_phys")
+            if exists(vis_id):
+                mjm.geom_size[vis_id] = np.array(tool.head) / 2
+                mjm.geom_pos[vis_id] = (tool.head_pos_x, 0.0, 0.0)
+                mjm.geom_rgba[vis_id] = metal_rgba
+            if exists(phys_id):
+                mjm.geom_size[phys_id] = np.maximum(np.array(tool.head) / 2, min_half)
+                mjm.geom_pos[phys_id] = (tool.head_pos_x, 0.0, 0.0)
+
+        if exists(tool.head_cyl):
+            vis_id, phys_id = _gid("head_cyl_vis"), _gid("head_cyl_phys")
+            if exists(vis_id):
+                mjm.geom_size[vis_id] = (tool.head_cyl[1] / 2, tool.head_cyl[0] / 2, tiny)
+                mjm.geom_pos[vis_id] = (tool.head_cyl_pos_x, 0.0, 0.0)
+                mjm.geom_rgba[vis_id] = metal_rgba
+            if exists(phys_id):
+                mjm.geom_size[phys_id] = (max(tool.head_cyl[1] / 2, min_half), max(tool.head_cyl[0] / 2, min_half), min_half)
+                mjm.geom_pos[phys_id] = (tool.head_cyl_pos_x, 0.0, 0.0)
+
+        if exists(tool.bulb):
+            vis_id, phys_id = _gid("bulb_cyl_vis"), _gid("bulb_cyl_phys")
+            if exists(vis_id):
+                mjm.geom_size[vis_id] = (tool.bulb[1] / 2, tool.bulb[0] / 2, tiny)
+                mjm.geom_pos[vis_id] = (tool.bulb_pos_x, 0.0, 0.0)
+                mjm.geom_rgba[vis_id] = bulb_rgba
+            if exists(phys_id):
+                mjm.geom_size[phys_id] = (max(tool.bulb[1] / 2, min_half), max(tool.bulb[0] / 2, min_half), min_half)
+                mjm.geom_pos[phys_id] = (tool.bulb_pos_x, 0.0, 0.0)
+
+    if obj_bid >= 0:
+        mjm.body_mass[obj_bid] = tool.mass
+        mjm.body_subtreemass[obj_bid] = tool.mass
+        mjm.body_inertia[obj_bid] = tool.inertia
+        mjm.body_ipos[obj_bid] = tool.ipos
+        mjm.body_iquat[obj_bid] = (1.0, 0.0, 0.0, 0.0)
 
 
 # rewards
@@ -1279,6 +1508,7 @@ class MjWarpEnv:
         verbose: bool | None = None,
         xml: str | None = None,
         config: Config | None = None,
+        use_mps: bool = False,
     ):
         self.config = default(config, task.config)
         defaults = self.config.environment.defaults
@@ -1287,6 +1517,9 @@ class MjWarpEnv:
         self.seed = int(default(seed, defaults.seed))
         self.res = tuple(default(res, defaults.resolution))
         self.verbose = bool(default(verbose, defaults.verbose))
+        self.use_mps = bool(use_mps)
+        self.mps_engine = None
+        self.mjm_mps = None
         self.rng = np.random.RandomState(self.seed)
         self.simulation = self.config.simulation
 
@@ -1321,16 +1554,114 @@ class MjWarpEnv:
         self._alloc_world_arrays()
         self.task.bind(self)
         self._upload_world_arrays()
+        if self.use_mps:
+            self._init_mps_engine()
         self.reset()
         self.rc = None
         self._render_groups = tuple(self.config.render.groups)
         self._num_nan_resets = 0
 
         if self.verbose:
+            backend = "mps/mlx" if self.use_mps else str(wp.get_device())
             print(
                 f"[{self.config.name}] worlds={self.nworld} nq={self.mjm.nq} nv={self.mjm.nv} "
-                f"ngeom={self.mjm.ngeom} nconmax={self.nconmax} device={wp.get_device()}"
+                f"ngeom={self.mjm.ngeom} nconmax={self.nconmax} device={backend}"
             )
+
+    def _init_mps_engine(self) -> None:
+        from mujoco_warp.mps.robot import BatchedEngine
+
+        root = ET.fromstring(self.xml)
+        opt = root.find("option")
+        if exists(opt):
+            opt.set("integrator", "Euler")
+            opt.set("cone", "pyramidal")
+            opt.set("timestep", str(1.0 / 240.0))
+
+        wb = root.find("worldbody")
+        for b in list(wb.iter("body")):
+            b.attrib.pop("gravcomp", None)
+            if b.attrib.get("name") == "goal":
+                for fj in list(b.findall("freejoint")):
+                    b.remove(fj)
+
+        mjm_orig = self.mjm
+        for gid, g in enumerate(wb.iter("geom")):
+            gname = g.attrib.get("name", "")
+            if ("mesh" in g.attrib or g.attrib.get("type") == "mesh") and g.attrib.get("contype") != "0":
+                r = float(mjm_orig.geom_rbound[gid])
+                g.attrib.pop("mesh", None)
+                g.set("type", "capsule")
+                if gid <= 10:
+                    rad = max(0.015, min(r * 0.35, 0.030))
+                    hlen = max(0.010, r * 0.45)
+                else:
+                    rad = max(0.008, min(r * 0.48, 0.013))
+                    hlen = max(0.005, r * 0.52)
+                g.set("size", f"{rad:.4f} {hlen:.4f}")
+                g.set("friction", "2.5 0.05 0.01")
+            elif gname in ("proxy0_phys", "proxy1_phys", "proxy2_phys"):
+                g.set("type", "capsule")
+                g.set("friction", "2.5 0.05 0.01")
+
+        mjm = mujoco.MjModel.from_xml_string(ET.tostring(root, encoding = "unicode"))
+        mjm.body_gravcomp[:] = 0.0
+        mjm.geom_contype[:] = mjm_orig.geom_contype[:]
+        mjm.geom_conaffinity[:] = mjm_orig.geom_conaffinity[:]
+        for g in range(2, min(36, mjm.ngeom)):
+            mjm.geom_pos[g] = mjm_orig.geom_pos[g]
+            mjm.geom_quat[g] = mjm_orig.geom_quat[g]
+            mjm.geom_sameframe[g] = 0
+            if g <= 11:
+                mjm.geom_contype[g] = 0
+                mjm.geom_conaffinity[g] = 0
+
+        for g in range(mjm.ngeom):
+            gname = mujoco.mj_id2name(mjm, mujoco.mjtObj.mjOBJ_GEOM, g) or ""
+            if gname in ("proxy0_phys", "proxy1_phys", "proxy2_phys"):
+                mjm.geom_size[g] = self.geom_size[0, g]
+                mjm.geom_pos[g] = self.geom_pos[0, g]
+                mjm.geom_quat[g] = self.geom_quat[0, g]
+                mjm.geom_sameframe[g] = 0
+            elif (
+                gname in ("handle_box_phys", "handle_cyl_phys", "head_box_phys", "head_cyl_phys", "bulb_cyl_phys")
+                or mjm.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH
+            ):
+                mjm.geom_contype[g] = 0
+                mjm.geom_conaffinity[g] = 0
+
+        mjm.body_mass[:] = self.body_mass[0]
+        mjm.body_inertia[:] = self.body_inertia[0]
+        mjm.body_ipos[:] = self.body_ipos[0]
+        mjm.body_iquat[:] = self.body_iquat[0]
+        obj_bid = mujoco.mj_name2id(mjm, mujoco.mjtObj.mjOBJ_BODY, "object")
+        if obj_bid >= 0:
+            mjm.body_subtreemass[obj_bid] = mjm.body_mass[obj_bid]
+
+        mjm.dof_armature[:7] = np.maximum(mjm.dof_armature[:7], 0.40)
+        mjm.dof_armature[7:29] = np.maximum(mjm.dof_armature[7:29], 0.02)
+        mjm.dof_damping[:7] *= 2.5
+        mjm.dof_damping[7:29] = np.maximum(mjm.dof_damping[7:29], 0.65)
+        mjm.actuator_gainprm[:7, 0] *= 2.5
+        mjm.actuator_biasprm[:7, 1] = -mjm.actuator_gainprm[:7, 0]
+        mjm.actuator_gainprm[7:29, 0] = np.maximum(mjm.actuator_gainprm[7:29, 0], 6.0)
+        mjm.actuator_biasprm[7:29, 1] = -mjm.actuator_gainprm[7:29, 0]
+        for act in range(mjm.nu):
+            joint = int(mjm.actuator_trnid[act, 0])
+            mjm.actuator_ctrlrange[act] = mjm.jnt_range[joint]
+            mjm.actuator_ctrllimited[act] = 1
+
+        mjd = mujoco.MjData(mjm)
+        q_nom = getattr(self.task, "workspace_q", None)
+        if exists(q_nom):
+            mjd.qpos[:29] = q_nom[:29]
+        else:
+            mjd.qpos[:29] = self.task.default_joint_pos[:29]
+        mujoco.mj_forward(mjm, mjd)
+        mjm.actuator_biasprm[:29, 0] = mjd.qfrc_bias[:29]
+
+        self.mjm_mps = mjm
+        self.mps_engine = BatchedEngine(mjm, self.nworld, iterations = 25, coop = False)
 
     # model
     def _patch_host_model(self) -> None:
@@ -1386,6 +1717,10 @@ class MjWarpEnv:
             warmstart[worlds] = 0.0
             self.d.qacc_warmstart = wp.array(warmstart, dtype = wp.float32)
         self.task.reset(self, worlds)
+        if self.use_mps and exists(self.mps_engine):
+            qpos = self.d.qpos.numpy()[:, : self.mjm_mps.nq].astype(np.float32)
+            qvel = self.d.qvel.numpy()[:, : self.mjm_mps.nv].astype(np.float32)
+            self.mps_engine.set_state(qpos, qvel)
         return self.observe()
 
     def step(self, action):
@@ -1395,9 +1730,23 @@ class MjWarpEnv:
         action = np.clip(action, -1.0, 1.0)
         self.task.apply_action(self, action)
         self.d.ctrl = wp.array(self.task.targets, dtype = wp.float32)
-        for _ in range(self.decimation):
-            mjw.step(self.m, self.d)
-            wp.launch(_clamp_qvel, dim = (self.nworld, self.mjm.nv), inputs = [self.d.qvel, self.qvel_clamp])
+        if self.use_mps and exists(self.mps_engine):
+            ctrl = self.task.targets.astype(np.float32)
+            self.mps_engine.set_ctrl(ctrl)
+            for _ in range(max(self.decimation, 4)):
+                self.mps_engine.step()
+            qpos_mps, qvel_mps = self.mps_engine.get_state()
+            qpos_full = self.d.qpos.numpy()
+            qvel_full = self.d.qvel.numpy()
+            qpos_full[:, : self.mjm_mps.nq] = qpos_mps
+            qvel_full[:, : self.mjm_mps.nv] = np.clip(qvel_mps, -self.qvel_clamp, self.qvel_clamp)
+            self.d.qpos = wp.array(qpos_full, dtype = wp.float32)
+            self.d.qvel = wp.array(qvel_full, dtype = wp.float32)
+            mjw.kinematics(self.m, self.d)
+        else:
+            for _ in range(self.decimation):
+                mjw.step(self.m, self.d)
+                wp.launch(_clamp_qvel, dim = (self.nworld, self.mjm.nv), inputs = [self.d.qvel, self.qvel_clamp])
         self.task.update(self)
 
         reward = self.reward.copy()
@@ -1915,7 +2264,10 @@ class PlayTask(Task):
         env.d.ctrl = wp.array(self.targets, dtype = wp.float32)
         self._paint_ghosts(env)
         env._upload_world_arrays()
-        mjw.forward(env.m, env.d)
+        if env.use_mps:
+            mjw.kinematics(env.m, env.d)
+        else:
+            mjw.forward(env.m, env.d)
         self.update(env)
 
     def _descendant_bodies(self, env, root):
@@ -2225,8 +2577,8 @@ Env = PlayEnv
 
 
 def make(name: str = "play", **kwargs):
-    if name == "pick" and "pick" not in TASKS:
-        import play2perfect_core  # noqa: F401 - registers the pick task
+    if name in ("pick", "single_arm") and name not in TASKS:
+        import play2perfect_core  # noqa: F401 - registers the pick & single_arm tasks
 
     return TASKS.create(name, **kwargs)
 

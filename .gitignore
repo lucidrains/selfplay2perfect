@@ -222,5 +222,6 @@ __marimo__/
 # mujoco-warp demo venv
 .venv-mjw
 out/
+runs/
 .cache/
 MUJOCO_LOG.TXT
