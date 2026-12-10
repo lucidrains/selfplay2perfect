@@ -19,10 +19,6 @@ from x_ppo import (
     hpo_actor_loss,
     ppo_actor_loss
 )
-from x_ppo.hpo import (
-    prepare_advantages,
-    resolve_grouped_mask
-)
 
 # helpers
 
@@ -142,34 +138,6 @@ class SAPGLoss(NamedTuple):
     value_loss: Tensor
     entropy_per_block: Tensor
 
-def one_sided_hpo_log_probs(
-    action_log_probs,
-    old_action_log_probs,
-    advantages,
-    eps_clip = 0.1,
-    mask = None,
-    normalize_advantages = True
-):
-    # clamp log_ratios to the one-sided Huber active window [target - eps, target] (A >= 0) or [target, target + eps] (A < 0)
-    # preserves exact HPO quadratic decay from 0 -> target while preventing multi-epoch overshoot from reversing the actor gradient
-    # or generating unbounded linear restoring gradients that starve the shared critic under global grad-norm clipping
-
-    group_mask = resolve_grouped_mask(advantages, action_log_probs, mask, -2)
-    norm_adv, _, _ = prepare_advantages(
-        advantages,
-        mask = group_mask,
-        normalize = normalize_advantages,
-        min_std = 1e-6
-    )
-
-    target = eps_clip * norm_adv.clamp(-2., 2.)
-    log_ratios = action_log_probs - old_action_log_probs
-
-    low = torch.where(norm_adv >= 0., torch.full_like(target, -eps_clip), target)
-    high = torch.where(norm_adv >= 0., target, torch.full_like(target, eps_clip))
-
-    return old_action_log_probs + log_ratios.clamp(min = low.detach(), max = high.detach())
-
 def per_block_ppo_loss(
     action_log_probs,
     old_action_log_probs,
@@ -183,27 +151,20 @@ def per_block_ppo_loss(
     # one surrogate per block of the population - with a single block, this is plain ppo / hpo
 
     actor_loss_fn = hpo_actor_loss if use_hpo else ppo_actor_loss
+    hpo_kwargs = dict(log_ratio_clamp = (-2.5 * eps_clip, 2.5 * eps_clip)) if use_hpo else dict()
     losses = []
 
     for block_index in range(num_blocks):
         mask = rearrange(block_ids == block_index, 'e -> e 1').expand_as(action_log_probs)
 
-        block_log_probs = one_sided_hpo_log_probs(
+        losses.append(actor_loss_fn(
             action_log_probs,
             old_action_log_probs,
             advantages,
             eps_clip = eps_clip,
             mask = mask,
-            normalize_advantages = normalize_advantages
-        ) if use_hpo else action_log_probs
-
-        losses.append(actor_loss_fn(
-            block_log_probs,
-            old_action_log_probs,
-            advantages,
-            eps_clip = eps_clip,
-            mask = mask,
-            normalize_advantages = normalize_advantages
+            normalize_advantages = normalize_advantages,
+            **hpo_kwargs
         ))
 
     return torch.stack(losses)
@@ -242,20 +203,13 @@ def leader_off_policy_loss(
         )
         importance_weight = log_mu.clamp(min = -10., max = max_log_mu).exp() * within_trust_region.to(leader_log_prob.dtype)
 
-        bounded_leader_lp = one_sided_hpo_log_probs(
+        return (importance_weight * hpo_actor_loss(
             leader_log_prob[chosen],
             old_leader_log_prob[chosen],
             adv,
             eps_clip = eps_clip,
-            normalize_advantages = normalize_advantages
-        )
-
-        return (importance_weight * hpo_actor_loss(
-            bounded_leader_lp,
-            old_leader_log_prob[chosen],
-            adv,
-            eps_clip = eps_clip,
-            normalize_advantages = normalize_advantages
+            normalize_advantages = normalize_advantages,
+            log_ratio_clamp = (-2.5 * eps_clip, 2.5 * eps_clip)
         )).mean()
 
     return ppo_actor_loss(

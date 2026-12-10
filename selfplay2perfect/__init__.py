@@ -1,7 +1,22 @@
+import importlib
+
+from supermimic_pytorch import (
+    Actor as SuperMimicActor,
+    Critic as SuperMimicCritic,
+    HistoryWindow,
+    PolicyOptimizer,
+    StructuredActor,
+    SuperMimic,
+    WelfordNormalizer,
+    WorldModel,
+    WorldModelEnsemble,
+    WorldModelTrainer,
+)
+
 from selfplay2perfect.agent import (
     ActorCritic,
     PointCloudEncoder,
-    RunningNorm
+    RunningNorm,
 )
 
 from selfplay2perfect.sapg import (
@@ -9,20 +24,20 @@ from selfplay2perfect.sapg import (
     SAPGLoss,
     Experience,
     all_reduce_mean_,
-    is_distributed
+    is_distributed,
 )
 
 from selfplay2perfect.self_play import (
-    SelfPlayGoalProposer
+    SelfPlayGoalProposer,
 )
 
 from selfplay2perfect.success import (
     SuccessCriteria,
-    SuccessMeasure
+    SuccessMeasure,
 )
 
 from selfplay2perfect.adversary import (
-    SelfCertifiedAdversary
+    SelfCertifiedAdversary,
 )
 
 from selfplay2perfect.meta_sgs import (
@@ -49,7 +64,7 @@ from selfplay2perfect.metrics import (
     EpisodeAccumulator,
     RunLogger,
     competence_point,
-    curriculum_stats
+    curriculum_stats,
 )
 
 from selfplay2perfect.curriculum import (
@@ -67,13 +82,13 @@ from selfplay2perfect.curriculum import (
     build_hierarchical_adversarial_bank,
     OpponentLeague,
     AdversarialPickPlaceCurriculum,
-    mirror_3d_xy
+    mirror_3d_xy,
 )
 
 from selfplay2perfect.trainer import (
     Population,
     load_policy,
-    train
+    train,
 )
 
 
@@ -83,20 +98,28 @@ _LAZY_EXPORTS = {
     'make_single_arm': ('play2perfect_core', 'make_single_arm'),
     'make_tool': ('play2perfect_core', 'make_tool'),
     'sample_tool_catalog': ('play2perfect_core', 'sample_tool_catalog'),
-    'SingleArmPickPlaceEnv': ('train_pick_place', 'SingleArmPickPlaceEnv'),
-    'VectorPickPlaceEnv': ('train_pick_place', 'VectorPickPlaceEnv'),
-    'make_single_arm_env': ('train_pick_place', 'make_single_arm_env'),
-    'make_single_arm_agent': ('train_pick_place', 'make_single_arm_agent'),
-    'rollout_single_arm': ('train_pick_place', 'rollout_single_arm'),
-    'VectorAdversarialPickPlaceEnv': ('train_adversarial_pick_place', 'VectorAdversarialPickPlaceEnv'),
-    'make_adversarial_env': ('train_adversarial_pick_place', 'make_adversarial_env'),
-    'make_adversarial_agent': ('train_adversarial_pick_place', 'make_adversarial_agent')
+    'Play2PerfectDexEnv': ('selfplay2perfect.envs.play2perfect_dex', 'Play2PerfectDexEnv'),
+    'Play2PerfectReward': ('selfplay2perfect.envs.play2perfect_dex', 'Play2PerfectReward'),
+    'GoalPoseRelabeler': ('selfplay2perfect.envs.play2perfect_dex', 'GoalPoseRelabeler'),
+    'get_reachable_goal_bank': ('selfplay2perfect.envs.play2perfect_dex', 'get_reachable_goal_bank'),
+    'get_tool_pools': ('selfplay2perfect.envs.play2perfect_dex', 'get_tool_pools'),
+    'play_state_to_obs': ('selfplay2perfect.envs.play2perfect_dex', 'play_state_to_obs'),
+    'play_state_to_critic_feat': ('selfplay2perfect.envs.play2perfect_dex', 'play_state_to_critic_feat'),
+    'play_termination_fn': ('selfplay2perfect.envs.play2perfect_dex', 'play_termination_fn'),
+    'GoalInvariantWorldModel': ('selfplay2perfect.play_supermimic', 'GoalInvariantWorldModel'),
+    'Play2PerfectActor': ('selfplay2perfect.play_supermimic', 'Play2PerfectActor'),
+    'Play2PerfectCritic': ('selfplay2perfect.play_supermimic', 'Play2PerfectCritic'),
+    'Play2PerfectDeployPolicy': ('selfplay2perfect.play_supermimic', 'Play2PerfectDeployPolicy'),
+    'build_play2perfect_supermimic': ('selfplay2perfect.play_supermimic', 'build_play2perfect_supermimic'),
+    'evaluate_play2perfect': ('selfplay2perfect.play_supermimic', 'evaluate_play2perfect'),
+    'render_play2perfect_showcase': ('selfplay2perfect.play_supermimic', 'render_play2perfect_showcase'),
+    'save_alternating_convergence_plot': ('selfplay2perfect.play_supermimic', 'save_alternating_convergence_plot'),
+    'save_method_comparison_plot': ('selfplay2perfect.play_supermimic', 'save_method_comparison_plot'),
 }
+
 
 def __getattr__(name: str):
     if name in _LAZY_EXPORTS:
-        import importlib
         mod_name, attr_name = _LAZY_EXPORTS[name]
         return getattr(importlib.import_module(mod_name), attr_name)
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
-

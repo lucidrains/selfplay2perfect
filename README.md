@@ -1,6 +1,6 @@
 ## selfplay2perfect (wip)
 
-Implementation of [Play2Perfect](https://play2perfect.github.io/), from Tyler Ga Wei Lum et al. of Stanford, with a Self Play element and [AlphaNIST](https://arxiv.org/abs/2610.13354) Success-Guided Sampling (SGS).
+Implementation of [Play2Perfect](https://play2perfect.github.io/), from Tyler Ga Wei Lum et al. of Stanford, with alternating [`supermimic-pytorch`](https://github.com/lucidrains/supermimic-pytorch) world-model training, Self Play, and [AlphaNIST](https://arxiv.org/abs/2610.13354) Success-Guided Sampling (SGS).
 
 ## install
 
@@ -10,34 +10,30 @@ $ pip install selfplay2perfect
 
 ## usage
 
-```python
-from selfplay2perfect import (
-    ActorCritic,
-    PickAndPlaceCurriculum,
-    PointCloudEncoder,
-    Population,
-    make_single_arm_env,
-    train
-)
+Train a single 29-DoF policy (`KUKA iiwa14 + Sharpa Hand`) with alternating SuperMimic ↔ HPO/PPO or pure PPO/HPO baselines, scaling tools and diverse/chained 6D goals via CLI (runs with `tqdm` progress bars and periodically saves checkpoints, `metrics.json`, `convergence.png`, and 3D videos/GIFs):
 
-model = ActorCritic(
-    dim_obs = 46,
-    dim_action = 29,
-    dim_priv_obs = 8,
-    num_blocks = 4,
-    dim_scene_embed = 96,
-    dim_embed = 192,
-    scene_encoder = PointCloudEncoder(dim_point = 6, dim_hidden = 128, dim_embed = 96)
-)
+```shell
+# alternating SuperMimic (WM + BPTT) <-> HPO (or --policy_opt_method=ppo)
+$ python examples/train_play2perfect_supermimic.py \
+    --mode=alternating \
+    --num_tool_families=12 \
+    --train_per_family=10 \
+    --num_goals=4096 \
+    --chain_goals=True \
+    --goal_pos_scale=1.0 \
+    --goal_rot_max_deg=180 \
+    --save_every=15
 
-policy = train(
-    Population(model, size = 4),                                      # or just `model`
-    curriculum = PickAndPlaceCurriculum(ladder_size = 55, native_size = 11),
-    self_play = False,
-    envs = make_single_arm_env(num_envs = 64, use_sim2real = True)    # one env or many
-)
+# pure SuperMimic / pure PPO / pure HPO for comparison
+$ python examples/train_play2perfect_supermimic.py --mode=supermimic
+$ python examples/train_play2perfect_supermimic.py --mode=ppo
+$ python examples/train_play2perfect_supermimic.py --mode=hpo
 
-# policy.pt
+# compare runs (6-panel plot + env-step / wall-clock speedup table)
+$ python examples/compare_play2perfect.py \
+    "SuperMimic=runs/play2perfect_supermimic_alt_hpo/metrics.json" \
+    "PPO=runs/play2perfect_ppo_only/metrics.json" \
+    --out=runs/comparison.png
 ```
 
 ## citations
@@ -51,6 +47,18 @@ policy = train(
     archivePrefix = {arXiv},
     primaryClass = {cs.RO},
     url     = {https://arxiv.org/abs/2606.26428}, 
+}
+```
+
+```bibtex
+@misc{liao2026supermimicscalinghumanoidwholebody,
+    title   = {SuperMimic: Scaling Humanoid Whole-Body Control with One Differentiable World Model},
+    author  = {Qiayuan Liao and Yiyang Shao and Junfeng Long and Kevin Zakka and Roberto Horowitz and Pieter Abbeel and Koushil Sreenath},
+    year    = {2026},
+    eprint  = {2610.28480},
+    archivePrefix = {arXiv},
+    primaryClass = {cs.RO},
+    url     = {https://arxiv.org/abs/2610.28480},
 }
 ```
 

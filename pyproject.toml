@@ -1,6 +1,6 @@
 [project]
 name = "selfplay2perfect"
-version = "0.0.3"
+version = "0.0.4"
 description = "Play2Perfect, with self play"
 authors = [
     { name = "Phil Wang", email = "lucidrains@gmail.com" }
@@ -26,12 +26,16 @@ classifiers=[
 
 dependencies = [
     "einops>=0.8.2",
+    "ema-pytorch>=0.8.3",
     "env-ssl-wrapper==0.6.7",
     "mean-conc-beta>=0.2.9",
+    "memmap-replay-buffer>=0.3.0",
+    "supermimic-pytorch>=0.3.1",
     "torch>=2.5",
-    "torch-einops-utils>=0.2.0",
-    "x-mlps-pytorch>=0.6.7",
-    "x-ppo>=0.0.30",
+    "torch-einops-utils>=0.2.10",
+    "tqdm>=4.66",
+    "x-mlps-pytorch>=0.6.14",
+    "x-ppo>=0.1.2",
 ]
 
 [project.urls]
@@ -41,6 +45,8 @@ Repository = "https://github.com/lucidrains/selfplay2perfect"
 [project.optional-dependencies]
 examples = [
     "fire",
+    "imageio",
+    "matplotlib",
 ]
 env = [
     "mujoco>=3.13",
@@ -49,6 +55,8 @@ env = [
     "Pillow",
     "PyYAML>=6.0",
     "fire",
+    "imageio",
+    "matplotlib",
 ]
 test = [
     "pytest"
@@ -57,7 +65,8 @@ test = [
 [tool.pytest.ini_options]
 pythonpath = [
     ".",
-    "../env-ssl-wrapper"
+    "../env-ssl-wrapper",
+    "../supermimic-pytorch"
 ]
 
 [build-system]

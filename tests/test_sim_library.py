@@ -114,29 +114,32 @@ def test_diverse_tool_catalog_12_types():
 def test_bake_tool_to_mjm_and_pick_task_set_tool():
     from copy import copy
     import mujoco
-    import train_pick_place as tpp
+    from selfplay2perfect.envs.play2perfect_dex import get_play2perfect_model_assets
 
+    proto = get_play2perfect_model_assets()
     catalog = C.sample_tool_catalog(seed=42)
-    mjm = copy(tpp.MJM)
+    mjm = copy(proto["mjm"])
+    orig_mesh_pos = proto["orig_mesh_pos"]
+    obj_bid = proto["obj_bid"]
     mesh0_id = mujoco.mj_name2id(mjm, mujoco.mjtObj.mjOBJ_GEOM, "mesh0_vis")
     head_box_id = mujoco.mj_name2id(mjm, mujoco.mjtObj.mjOBJ_GEOM, "head_box_vis")
     head_cyl_id = mujoco.mj_name2id(mjm, mujoco.mjtObj.mjOBJ_GEOM, "head_cyl_vis")
 
     # Bake procedural tool (hammer) -> mesh should be hidden, head_box visible
-    E.bake_tool_to_mjm(mjm, catalog["hammer"], orig_mesh_pos=tpp.ORIG_MESH_POS)
+    E.bake_tool_to_mjm(mjm, catalog["hammer"], orig_mesh_pos=orig_mesh_pos)
     assert mjm.geom_rgba[mesh0_id, 3] == 0.0
     assert mjm.geom_rgba[head_box_id, 3] == 1.0
-    assert np.isclose(mjm.body_mass[tpp.OBJECT_BID], catalog["hammer"].mass)
+    assert np.isclose(mjm.body_mass[obj_bid], catalog["hammer"].mass)
 
     # Bake cylindrical head tool (mallet) -> head_cyl visible
-    E.bake_tool_to_mjm(mjm, catalog["mallet"], orig_mesh_pos=tpp.ORIG_MESH_POS)
+    E.bake_tool_to_mjm(mjm, catalog["mallet"], orig_mesh_pos=orig_mesh_pos)
     assert mjm.geom_rgba[head_cyl_id, 3] == 1.0
-    assert np.isclose(mjm.body_mass[tpp.OBJECT_BID], catalog["mallet"].mass)
+    assert np.isclose(mjm.body_mass[obj_bid], catalog["mallet"].mass)
 
     # Bake mesh tool (pipette) -> mesh should be restored
-    E.bake_tool_to_mjm(mjm, catalog["pipette"], orig_mesh_pos=tpp.ORIG_MESH_POS)
+    E.bake_tool_to_mjm(mjm, catalog["pipette"], orig_mesh_pos=orig_mesh_pos)
     assert mjm.geom_rgba[mesh0_id, 3] == 1.0
-    assert np.allclose(mjm.geom_pos[mesh0_id], tpp.ORIG_MESH_POS[0])
+    assert np.allclose(mjm.geom_pos[mesh0_id], orig_mesh_pos[0])
 
     # Test PickTask.set_tool
     task = C.PickTask(seed=0)
@@ -147,30 +150,27 @@ def test_bake_tool_to_mjm_and_pick_task_set_tool():
     assert "object_pos" in obs
 
 
-def test_vector_pick_place_env_diverse_tools():
+def test_play2perfect_dex_env_diverse_tools():
     import torch
-    import train_pick_place as tpp
+    import selfplay2perfect as sp2p
 
-    env = tpp.VectorPickPlaceEnv(num_envs=12, max_steps=8, seed=7)
-    obs_dict, _ = env.reset()
-    env.reset_slots(np.arange(12), explicit_tools=list(C.TOOL_TYPES))
-    assert obs_dict["obs"].shape == (12, tpp.VectorPickPlaceEnv.DIM_OBS)
-    assert obs_dict["priv_obs"].shape == (12, tpp.VectorPickPlaceEnv.DIM_PRIV_OBS)
-    assert obs_dict["scene"].shape == (12, tpp.VectorPickPlaceEnv.NUM_POINTS, tpp.VectorPickPlaceEnv.DIM_POINT)
-    assert list(env.tool_names) == list(C.TOOL_TYPES)
+    env = sp2p.Play2PerfectDexEnv(num_envs=12, families=C.TOOL_TYPES, balanced_eval=True, max_steps=8, seed=7)
+    assert env.states.shape == (12, sp2p.Play2PerfectDexEnv.DIM_STATE)
+    assert list(env.slot_family) == list(C.TOOL_TYPES)
 
-    # Step 1 iteration with zero actions and verify finite real MuJoCo physics
-    acts = torch.zeros((12, tpp.VectorPickPlaceEnv.DIM_ACTION), dtype=torch.float32)
-    next_dict, rewards, terms, truncs, _ = env.step(acts)
-    assert next_dict["obs"].shape == (12, tpp.VectorPickPlaceEnv.DIM_OBS)
-    assert np.all(np.isfinite(next_dict["obs"]))
-    assert np.all(np.isfinite(rewards))
+    acts = torch.zeros((12, sp2p.Play2PerfectDexEnv.DIM_ACTION), dtype=torch.float32)
+    ns, nc, terms, truncs, info = env.step(acts)
+    assert ns.shape == (12, sp2p.Play2PerfectDexEnv.DIM_STATE)
+    assert nc.shape == (12, 5)
+    assert np.all(np.isfinite(ns))
+    assert np.all(np.isfinite(info["kp_error"]))
+    env.close()
 
 
 def test_single_arm_ergonomics():
     import selfplay2perfect as sp2p
 
-    # 1. One-line single-arm PickTask via E.make / selfplay2perfect
+    # 1. One-line single-arm PickTask via E.make
     task = E.make("single_arm", tool="hammer", goal_tier=1, seed=0)
     assert task.tool_name == "hammer"
     assert task.goal_tier == 1
@@ -180,18 +180,13 @@ def test_single_arm_ergonomics():
     assert "object_pos" in obs
     task.close()
 
-    # 2. One-line single-arm vectorized RL env & agent via selfplay2perfect / train_pick_place
-    env = sp2p.make_single_arm_env(num_envs=4, tool="mallet", goal_tier=1, use_sim2real=True, seed=3)
-    obs_dict, _ = env.reset()
-    assert env.tool_names == ["mallet"] * 4
-    assert np.all(env.tiers == 1)
+    # 2. One-line Play2PerfectDexEnv & SuperMimic actor via top-level package
+    env = sp2p.Play2PerfectDexEnv(num_envs=4, families=("mallet",), use_sim2real=True, seed=3)
+    assert env.slot_family == ["mallet"] * 4
+    env.close()
 
-    env.reset(tool="roller", goal_tier=0)
-    assert env.tool_names == ["roller"] * 4
-    assert np.all(env.tiers == 0)
-
-    agent = sp2p.make_single_arm_agent()
-    assert agent.dim_action == 29
+    actor = sp2p.Play2PerfectActor()
+    assert actor.dim_action == 29
     assert tuple(sp2p.TOOL_TYPES) == tuple(C.TOOL_TYPES)
 
 

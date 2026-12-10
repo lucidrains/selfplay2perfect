@@ -37,28 +37,15 @@ def test_challenge_bank():
 
 
 def test_real_mujoco_contact_physics_and_sim2real():
-    from train_pick_place import OBJECT_BID, VectorPickPlaceEnv
-    from train_adversarial_pick_place import OBJECT_BID_DUAL, VectorAdversarialPickPlaceEnv
+    from selfplay2perfect.envs.play2perfect_dex import DIM_ACTION, DIM_STATE, Play2PerfectDexEnv
 
-    env_pp = VectorPickPlaceEnv(num_envs=4, use_sim2real=True, seed=7)
-    obs_pp, _ = env_pp.reset()
-    assert obs_pp["obs"].shape == (4, 46)
-    assert obs_pp["priv_obs"].shape == (4, 8)
-    assert obs_pp["scene"].shape == (4, 12, 6)
-    # Verify Sim2Real randomized mass and friction across worlds
-    masses = [env_pp.mjms[i].body_mass[OBJECT_BID] for i in range(4)]
+    env = Play2PerfectDexEnv(num_envs=4, families=('hammer', 'wrench', 'mallet', 'pipette'), use_sim2real=True, seed=7)
+    assert env.states.shape == (4, DIM_STATE)
+    # Verify Sim2Real randomized mass across worlds
+    masses = [env.mjms[i].body_mass[env.obj_bid] for i in range(4)]
     assert not np.allclose(masses, masses[0])
-    _, rew_pp, term_pp, trunc_pp, info_pp = env_pp.step(np.zeros((4, 29), dtype=np.float32))
-    assert rew_pp.shape == (4,)
-    assert "finger_contacts" in info_pp
-
-    env_adv = VectorAdversarialPickPlaceEnv(num_envs=4, use_sim2real=True, seed=11)
-    obs_adv, _ = env_adv.reset()
-    assert obs_adv["obs"].shape == (4, 46)
-    assert obs_adv["priv_obs"].shape == (4, 8)
-    assert obs_adv["scene"].shape == (4, 16, 6)
-    masses_adv = [env_adv.mjms[i].body_mass[OBJECT_BID_DUAL] for i in range(4)]
-    assert not np.allclose(masses_adv, masses_adv[0])
-    _, rew_adv, _, _, info_adv = env_adv.step(np.zeros((4, 29), dtype=np.float32))
-    assert rew_adv.shape == (4,)
-    assert "fc0_contacts" in info_adv and "fc1_contacts" in info_adv
+    ns, nc, term, trunc, info = env.step(np.zeros((4, DIM_ACTION), dtype=np.float32))
+    assert ns.shape == (4, DIM_STATE)
+    assert nc.shape == (4, 5)
+    assert 'kp_error' in info and 'rot_error_deg' in info
+    env.close()
