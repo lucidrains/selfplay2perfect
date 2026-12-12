@@ -1,6 +1,6 @@
 [project]
 name = "selfplay2perfect"
-version = "0.0.4"
+version = "0.0.5"
 description = "Play2Perfect, with self play"
 authors = [
     { name = "Phil Wang", email = "lucidrains@gmail.com" }
@@ -30,12 +30,12 @@ dependencies = [
     "env-ssl-wrapper==0.6.7",
     "mean-conc-beta>=0.2.9",
     "memmap-replay-buffer>=0.3.0",
-    "supermimic-pytorch>=0.3.1",
+    "supermimic-pytorch>=0.3.2",
     "torch>=2.5",
     "torch-einops-utils>=0.2.10",
     "tqdm>=4.66",
-    "x-mlps-pytorch>=0.6.14",
-    "x-ppo>=0.1.2",
+    "x-mlps-pytorch>=0.7.2",
+    "x-ppo>=0.1.4",
 ]
 
 [project.urls]

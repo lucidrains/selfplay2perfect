@@ -28,6 +28,7 @@ from selfplay2perfect.envs.play2perfect_dex import (
     play_state_to_obs,
 )
 from selfplay2perfect.play_supermimic import (
+    Play2PerfectActor,
     Play2PerfectDeployPolicy,
     build_play2perfect_supermimic,
     default,
@@ -35,7 +36,13 @@ from selfplay2perfect.play_supermimic import (
     exists,
     render_play2perfect_showcase,
     save_alternating_convergence_plot,
+    select_device,
 )
+from selfplay2perfect.vision_dagger import (
+    VISION_IMAGE_SIZE,
+    distill_vision_student,
+)
+from supermimic_pytorch import WelfordNormalizer
 
 # helpers
 
@@ -627,7 +634,101 @@ class Play2PerfectRunner:
         payload = self.write_metrics(final_unseen = final_unseen, final_seen = final_seen, media = media)
         tqdm.write(f'[FINAL] UNSEEN: {format_eval(final_unseen)} | SEEN: {format_eval(final_seen)} | steps={self.total_steps} | time={time.perf_counter() - self.t0:.1f}s')
         self.envs.close()
+
+        if c.get('distill_vision', False):
+            best_ckpt = self.po_ckpt_path if self.po_ckpt_path.exists() else self.ckpt_path
+            payload['vision_dagger'] = self.distill_from_teacher(best_ckpt, teacher_eval = final_unseen)
         return payload
+
+    def distill_from_teacher(self, teacher_ckpt_path: Path | str, *, teacher_eval: dict | None = None) -> dict:
+        cfg = self.cfg
+        ckpt = torch.load(teacher_ckpt_path, map_location = self.dev, weights_only = False)
+        teacher_config = ckpt.get('config', self.policy_config)
+        obs_window = int(teacher_config.get('obs_window', cfg['obs_window']))
+        action_window = int(teacher_config.get('action_window', cfg['action_window']))
+        actor_hiddens = tuple(int(hidden) for hidden in teacher_config.get('actor_hiddens', cfg['actor_hiddens']))
+
+        teacher_actor = Play2PerfectActor(
+            obs_window = obs_window,
+            action_window = action_window,
+            dim_hiddens = actor_hiddens,
+        ).to(self.dev)
+        teacher_actor.load_state_dict(ckpt['actor'])
+        teacher_actor.eval().requires_grad_(False)
+
+        teacher_obs_norm = WelfordNormalizer(teacher_actor.dim_obs).to(self.dev)
+        teacher_obs_norm.load_state_dict(ckpt['obs_normalizer'])
+        teacher_obs_norm.freeze()
+
+        if not exists(teacher_eval):
+            teacher_eval = evaluate_play2perfect(
+                teacher_actor,
+                teacher_obs_norm,
+                self.dev,
+                reward_fn = self.reward_fn,
+                split = 'test',
+                num_episodes = cfg['eval_episodes'],
+                horizon = cfg['horizon'],
+                **self.eval_env_kwargs,
+            )
+
+        train_env_kwargs = {
+            key: value for key, value in self.eval_env_kwargs.items()
+            if key not in ('num_goals', 'goal_seed')
+        }
+        train_env_factory = lambda: Play2PerfectDexEnv(
+            num_envs = cfg['dagger_num_envs'],
+            split = 'train',
+            max_steps = cfg['horizon'],
+            num_goals = cfg['num_goals'],
+            goal_seed = cfg['goal_seed'],
+            in_hand_frac = 0.0,
+            seed = cfg['seed'] + 100,
+            **train_env_kwargs,
+        )
+        eval_env_factory = lambda: Play2PerfectDexEnv(
+            num_envs = cfg['eval_episodes'],
+            split = 'test',
+            max_steps = cfg['horizon'],
+            in_hand_frac = 0.0,
+            balanced_eval = True,
+            seed = cfg['seed'] + 3035,
+            **self.eval_env_kwargs,
+        )
+
+        subdir = 'blind_dagger' if cfg['blind_student'] else 'vision_dagger'
+        return distill_vision_student(
+            teacher_actor = teacher_actor,
+            teacher_obs_norm = teacher_obs_norm,
+            train_env_factory = train_env_factory,
+            eval_env_factory = eval_env_factory,
+            reward_fn = self.reward_fn,
+            teacher_eval = teacher_eval,
+            out_dir = self.out_path / subdir,
+            seed = cfg['seed'],
+            obs_window = obs_window,
+            action_window = action_window,
+            vision_window = cfg['vision_window'],
+            include_goal = cfg['vision_include_goal'],
+            vision_image_size = cfg['vision_image_size'],
+            student_hiddens = actor_hiddens,
+            blind_student = cfg['blind_student'],
+            dagger_bc_steps = cfg['dagger_bc_steps'],
+            dagger_bc_epochs = cfg['dagger_bc_epochs'],
+            dagger_iters = cfg['dagger_iters'],
+            dagger_rollout_steps = cfg['dagger_rollout_steps'],
+            dagger_epochs = cfg['dagger_epochs'],
+            dagger_batch_size = cfg['dagger_batch_size'],
+            dagger_max_samples = cfg['dagger_max_samples'],
+            dagger_buffer_size = cfg['dagger_buffer_size'],
+            dagger_lr = cfg['dagger_lr'],
+            dagger_aux_priv_weight = cfg['dagger_aux_priv_weight'],
+            dagger_rep_align_weight = cfg['dagger_rep_align_weight'],
+            dagger_eval_every = cfg['dagger_eval_every'],
+            eval_horizon = cfg['horizon'],
+            save_video = cfg['save_video'],
+            device = self.dev,
+        )
 
 # cli entrypoint
 
@@ -713,6 +814,26 @@ def train(
     hpo_wm_updates: int | None = None,
     hpo_wm_replay_ratio: float | None = None,
     hpo_eval_every: int = 10,
+    # 3-camera VisionSimba student DAgger distillation (via x_ppo.DaggerDistiller)
+    distill_vision: bool = False,
+    teacher_ckpt: str | None = None,
+    blind_student: bool = False,
+    vision_include_goal: bool = True,
+    vision_window: int = 2,
+    vision_image_size: int = VISION_IMAGE_SIZE,
+    dagger_num_envs: int = 16,
+    dagger_bc_steps: int = 120,
+    dagger_bc_epochs: int = 10,
+    dagger_iters: int = 20,
+    dagger_rollout_steps: int = 100,
+    dagger_epochs: int = 2,
+    dagger_batch_size: int = 128,
+    dagger_max_samples: int = 16_384,
+    dagger_buffer_size: int = 48_000,
+    dagger_lr: float = 3.0e-4,
+    dagger_aux_priv_weight: float = 0.5,
+    dagger_rep_align_weight: float = 0.25,
+    dagger_eval_every: int = 2,
     device: str | None = None,
 ):
     cfg = dict(locals())
@@ -728,7 +849,11 @@ def train(
     cfg['hpo_wm_updates'] = default(hpo_wm_updates, default(preset['hpo_wm_updates'], 12 if alt else 6))
     cfg['hpo_wm_replay_ratio'] = default(hpo_wm_replay_ratio, default(preset['hpo_wm_replay_ratio'], 0.5 if alt else 0.0))
 
-    return Play2PerfectRunner(cfg).run()
+    runner = Play2PerfectRunner(cfg)
+    if distill_vision and exists(teacher_ckpt):
+        runner.envs.close()
+        return runner.distill_from_teacher(teacher_ckpt)
+    return runner.run()
 
 
 if __name__ == '__main__':

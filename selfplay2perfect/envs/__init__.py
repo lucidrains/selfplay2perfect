@@ -26,6 +26,12 @@ _LAZY_EXPORTS = {
     'play_state_to_critic_feat': ('selfplay2perfect.envs.play2perfect_dex', 'play_state_to_critic_feat'),
     'play_state_to_obs': ('selfplay2perfect.envs.play2perfect_dex', 'play_state_to_obs'),
     'play_termination_fn': ('selfplay2perfect.envs.play2perfect_dex', 'play_termination_fn'),
+    'DEFAULT_PICK_XY_RANGE': ('selfplay2perfect.envs.pick_and_place_dex', 'DEFAULT_PICK_XY_RANGE'),
+    'DEFAULT_PLACE_XY_RANGE': ('selfplay2perfect.envs.pick_and_place_dex', 'DEFAULT_PLACE_XY_RANGE'),
+    'PickPlaceDexEnv': ('selfplay2perfect.envs.pick_and_place_dex', 'PickPlaceDexEnv'),
+    'PickPlaceGoalRelabeler': ('selfplay2perfect.envs.pick_and_place_dex', 'PickPlaceGoalRelabeler'),
+    'PickPlaceReward': ('selfplay2perfect.envs.pick_and_place_dex', 'PickPlaceReward'),
+    'get_pick_place_model_assets': ('selfplay2perfect.envs.pick_and_place_dex', 'get_pick_place_model_assets'),
 }
 
 __all__ = list(_LAZY_EXPORTS.keys())

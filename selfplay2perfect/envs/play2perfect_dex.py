@@ -182,21 +182,21 @@ def keypoints_from_pose_np(pos: np.ndarray, rot6d: np.ndarray) -> np.ndarray:
 
 # cached model assets, procedural tool pools & reachable 6d goal bank
 
-_PROTO_CACHE: dict | None = None
+_PROTO_CACHE: dict[tuple[str, str | None], dict] = {}
 _TOOL_FAMILY_CACHE: dict[tuple[str, int, int], list[Tool]] = {}
 _GOAL_BANK_CACHE: dict[tuple, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 
 
-def get_play2perfect_model_assets() -> dict:
+def build_dex_model_assets(*, goal_xml: str | None = None, init_family: str = 'hammer') -> dict:
     # cached patched c mujoco model for 29-dof kuka iiwa14 + sharpa hand
-    global _PROTO_CACHE
-    if exists(_PROTO_CACHE):
-        return _PROTO_CACHE
+    key = (init_family, goal_xml)
+    if key in _PROTO_CACHE:
+        return _PROTO_CACHE[key]
 
     assets = AssetRegistry.from_config(PLAY_CONFIG.assets)
-    init_tool = ToolSampler(PLAY_CONFIG.tools, assets).sample(num_per_type = 1, seed = 42, types = ('hammer',), shuffle = False)[0]
+    init_tool = ToolSampler(PLAY_CONFIG.tools, assets).sample(num_per_type = 1, seed = 42, types = (init_family,), shuffle = False)[0]
     xml = (
-        build_play_scene(PLAY_CONFIG, assets, init_tool).xml()
+        build_play_scene(PLAY_CONFIG, assets, init_tool, goal_xml = goal_xml).xml()
         .replace('<body name="r_', '<body gravcomp="1" name="r_')
         .replace('<body name="robot"', '<body gravcomp="1" name="robot"')
     )
@@ -207,6 +207,7 @@ def get_play2perfect_model_assets() -> dict:
     geom_id = lambda name: mujoco.mj_name2id(mjm, mujoco.mjtObj.mjOBJ_GEOM, name)
 
     obj_bid, goal_bid, link7_bid, table_bid = map(body_id, ('object', 'goal', 'r_iiwa14_link_7', 'table'))
+    goal_mocap_id = int(mjm.body_mocapid[goal_bid])
     obj_j = jnt_id('object_free')
     obj_free, obj_dof = int(mjm.jnt_qposadr[obj_j]), int(mjm.jnt_dofadr[obj_j])
 
@@ -246,6 +247,11 @@ def get_play2perfect_model_assets() -> dict:
     orig_mesh_pos = {i: mjm.geom_pos[gid].copy() for i in range(2) if (gid := geom_id(f'mesh{i}_vis')) >= 0}
     bake_tool_to_mjm(mjm, init_tool, orig_mesh_pos = orig_mesh_pos)
 
+    obj_vis_gids = np.array([
+        geom_idx for geom_idx in range(mjm.ngeom)
+        if int(mjm.geom_bodyid[geom_idx]) == obj_bid and int(mjm.geom_group[geom_idx]) == 2
+    ], dtype = np.int32)
+
     jids = [jnt_id(f'r_{jn}') for jn in (*PLAY_CONFIG.robot.arm.joints, *hand_cfg.joints)]
     qadr = np.array([int(mjm.jnt_qposadr[j]) for j in jids], dtype = np.int32)
     dofadr = np.array([int(mjm.jnt_dofadr[j]) for j in jids], dtype = np.int32)
@@ -273,16 +279,21 @@ def get_play2perfect_model_assets() -> dict:
         joint_hi[DIM_ARM:],
     )
 
-    _PROTO_CACHE = dict(
-        mjm = mjm, assets = assets, orig_mesh_pos = orig_mesh_pos,
+    proto = dict(
+        mjm = mjm, assets = assets, orig_mesh_pos = orig_mesh_pos, obj_vis_gids = obj_vis_gids,
         base_friction = mjm.geom_friction.copy(),
-        obj_bid = obj_bid, goal_bid = goal_bid, link7_bid = link7_bid, table_bid = table_bid,
+        obj_bid = obj_bid, goal_bid = goal_bid, goal_mocap_id = goal_mocap_id, link7_bid = link7_bid, table_bid = table_bid,
         obj_free = obj_free, obj_dof = obj_dof, qadr = qadr, dofadr = dofadr,
         joint_lo = joint_lo, joint_hi = joint_hi, ft_bids = ft_bids,
         body_to_finger = body_to_finger, pre_hand_q = pre_hand,
         ft_offset = np.array(PLAY_CONFIG.robot.fingertips.offset, dtype = np.float32),
     )
-    return _PROTO_CACHE
+    _PROTO_CACHE[key] = proto
+    return proto
+
+
+def get_play2perfect_model_assets() -> dict:
+    return build_dex_model_assets()
 
 
 def _finger_contacts(mjm, mjd, obj_bid: int, body_to_finger: np.ndarray) -> np.ndarray:
