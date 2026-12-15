@@ -108,9 +108,9 @@ def test_structure_matches_the_paper():
     assert isinstance(agent.scene_encoder.proj.layers[0][1], torch.nn.ELU)
     assert agent.scene_encoder.proj.layers[1].out_features == 128
 
-    # proprioception, the last action, and its presence flag, running normalized, to 150
+    # unprivileged proprioception, the last action, and its presence flag, running normalized, to 150
 
-    dim_proprio = agent.dim_obs + agent.dim_priv_obs + agent.dim_action + 1
+    dim_proprio = agent.dim_obs + agent.dim_action + 1
 
     assert isinstance(agent.past_action_encoder, ContinuousPastActions)
     assert agent.proprio_norm.mean.shape == (dim_proprio,)
@@ -118,11 +118,20 @@ def test_structure_matches_the_paper():
     assert agent.proprio_encoder.layers[0][0].out_features == 150
     assert agent.proprio_encoder.layers[1].out_features == 150
 
-    # fused to 278, then two residual blocks with an inner width of 1024, and a head
+    # privileged state branch feeds strictly into the asymmetric critic
 
-    for tower, dim_out in ((agent.actor, 4), (agent.critic, 1)):
+    assert agent.priv_norm.mean.shape == (agent.dim_priv_obs,)
+    assert agent.priv_encoder.layers[0][0].in_features == agent.dim_priv_obs
+    assert agent.priv_encoder.layers[1].out_features == agent.dim_priv_embed
+
+    # fused to 278 for the deployable actor, and 278 + dim_priv_embed for the privileged critic
+
+    for tower, dim_in, dim_out in (
+        (agent.actor, 150 + 128, 4),
+        (agent.critic, 150 + 128 + agent.dim_priv_embed, 1),
+    ):
         assert isinstance(tower, Feedforwards)
-        assert tower.proj_in.in_features == 150 + 128
+        assert tower.proj_in.in_features == dim_in
         assert tower.proj_in.out_features == 256
         assert len(tower.layers) == 2
         assert tower.layers[0][1].out_features == 1024
@@ -139,6 +148,44 @@ def test_structure_matches_the_paper():
     # the action distribution is the mean / concentration beta
 
     assert isinstance(agent.beta, Beta)
+
+def test_asymmetric_critic_gets_privileged_while_actor_is_invariant():
+    agent = make_agent()
+    inputs = make_inputs(agent)
+
+    dist_a, value_a = agent(**inputs)
+    dist_b, value_b = agent(**{**inputs, 'priv_obs': inputs['priv_obs'] + 5.})
+    dist_none, _ = agent(**{**inputs, 'priv_obs': None})
+
+    # actor distribution must be strictly invariant to privileged state (deployable without priv_obs)
+
+    assert torch.allclose(dist_a.mean, dist_b.mean, atol = 1e-6)
+    assert torch.allclose(dist_a.variance, dist_b.variance, atol = 1e-6)
+    assert torch.allclose(dist_a.mean, dist_none.mean, atol = 1e-6)
+    assert torch.allclose(dist_a.variance, dist_none.variance, atol = 1e-6)
+
+    # critic value must use privileged state
+
+    assert not torch.allclose(value_a, value_b)
+
+    # actor loss must not send gradients to privileged inputs or privileged encoder
+
+    priv_obs = inputs['priv_obs'].clone().requires_grad_(True)
+    dist, _ = agent(**{**inputs, 'priv_obs': priv_obs})
+    dist.mean.sum().backward()
+
+    assert priv_obs.grad is None
+    assert all(p.grad is None for p in agent.priv_encoder.parameters())
+
+    # critic loss must send gradients to privileged inputs and privileged encoder
+
+    agent.zero_grad()
+    priv_obs = inputs['priv_obs'].clone().requires_grad_(True)
+    _, value = agent(**{**inputs, 'priv_obs': priv_obs})
+    value.sum().backward()
+
+    assert priv_obs.grad is not None and priv_obs.grad.abs().sum() > 0.
+    assert all(p.grad is not None and p.grad.abs().sum() > 0. for p in agent.priv_encoder.parameters())
 
 def test_scene_encoder_is_swappable():
     # the scene does not have to be a point cloud - any encoder that lands on the embedding dim will do

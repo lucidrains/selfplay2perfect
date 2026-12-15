@@ -465,11 +465,13 @@ def test_sapg_hpo_anchors_old_leader_log_probs_across_epochs():
     exp = make_experience(agent, num_envs = 16, num_steps = 8, seed = 7)
     followers = exp.block_ids != 0
 
+    agent.eval()
     with torch.no_grad():
         follower_aux = {k: v[followers] for k, v in exp.aux.items()}
         lp0, *_ = agent.evaluate_actions(exp.obs[followers], exp.actions[followers], priv_obs = exp.priv_obs[followers], block_ids = 0, **follower_aux)
         old_leader_log_prob = rearrange(lp0, 'e t -> (e t)').detach()
-        chosen = torch.arange(16)
+        chosen = torch.arange(32)
+    agent.train()
 
     opt = torch.optim.Adam(agent.parameters(), lr = 1e-3)
 

@@ -64,9 +64,9 @@ class PointCloudEncoder(Module):
     def forward(self, points):
         return reduce(self.proj(points), '... n d -> ... d', 'max')
 
-# actor critic from the alphanist paper - https://arxiv.org/abs/2610.13354
+# asymmetric actor-critic from the alphanist paper - https://arxiv.org/abs/2610.13354
 # proprioception with the last action, and the scene - points by default, any encoder can be swapped in -
-# are encoded apart, fused, then read out by a tower each for the actor and the critic
+# are encoded apart and fused for the deployable actor; the critic additionally receives privileged state
 # the actor gives the mean and concentration of a beta over the action bounds, the critic a value
 
 class ActorCritic(Module):
@@ -78,6 +78,7 @@ class ActorCritic(Module):
         num_blocks = 1,
         dim_proprio_embed = 150,
         dim_scene_embed = 128,
+        dim_priv_embed = 128,
         scene_encoder = None,
         dim_embed = 256,
         depth = 2,
@@ -89,32 +90,44 @@ class ActorCritic(Module):
         self.dim_obs, self.dim_action, self.num_blocks = dim_obs, dim_action, num_blocks
         self.dim_priv_obs = default(dim_priv_obs, 0)
         self.dim_scene_embed = dim_scene_embed
+        self.dim_priv_embed = dim_priv_embed if self.dim_priv_obs > 0 else 0
 
         # the last action given to the environment, flagged absent on the first step of an episode
 
         self.past_action_encoder = ContinuousPastActions(dim_action)
 
-        # proprioception, running normalized, then the scene, as in the figure
+        # unprivileged proprioception, running normalized, then the scene, as in the figure
 
-        dim_proprio = dim_obs + self.dim_priv_obs + dim_action + 1
+        dim_proprio = dim_obs + dim_action + 1
 
         self.proprio_norm = RunningNorm(dim_proprio)
         self.proprio_encoder = MLP(dim_proprio, dim_proprio_embed, dim_proprio_embed, activation = activation)
         self.scene_encoder = default(scene_encoder, PointCloudEncoder(dim_embed = dim_scene_embed))
 
-        # fusion, then a tower each for the actor and the critic, with separate parameters
+        # privileged state branch - fed strictly to the critic (asymmetric actor-critic)
+
+        if self.dim_priv_obs > 0:
+            self.priv_norm = RunningNorm(self.dim_priv_obs)
+            self.priv_encoder = MLP(self.dim_priv_obs, self.dim_priv_embed, self.dim_priv_embed, activation = activation)
+        else:
+            self.priv_norm = None
+            self.priv_encoder = None
+
+        # fusion, then a tower each for the actor (unprivileged) and the critic (privileged)
+
+        dim_actor_in = dim_proprio_embed + dim_scene_embed
+        dim_critic_in = dim_actor_in + self.dim_priv_embed
 
         tower_kwargs = dict(
             dim = dim_embed,
             depth = depth,
-            dim_in = dim_proprio_embed + dim_scene_embed,
             activation = activation,
             expansion_factor = expansion_factor,
             final_norm = True
         )
 
-        self.actor = Feedforwards(**tower_kwargs, dim_out = dim_action * 2)
-        self.critic = Feedforwards(**tower_kwargs, dim_out = 1)
+        self.actor = Feedforwards(**tower_kwargs, dim_in = dim_actor_in, dim_out = dim_action * 2)
+        self.critic = Feedforwards(**tower_kwargs, dim_in = dim_critic_in, dim_out = 1)
 
         # the action distribution over the bounds, and the per block exploration scale,
         # a temperature on the concentration - the inverse of a per block log std
@@ -130,31 +143,48 @@ class ActorCritic(Module):
     def temperature(self):
         return self.log_temperature.clamp(-2., 2.).exp()
 
-    def encode(self, obs, priv_obs = None, scene = None, past_action = None, has_past_actions = None):
-        # zeros stand in for what the environment does not give - privileged state, scene
+    def encode_actor(self, obs, scene = None, past_action = None, has_past_actions = None):
+        # deployable actor encoding: strictly unprivileged obs, past action, and scene
 
         if not exists(past_action) and not exists(has_past_actions):
             has_past_actions = obs.new_zeros(shape(obs, '... d').ellipsis, dtype = torch.bool)
 
         past_action = self.past_action_encoder(past_action, has_past_actions)
-        priv_obs = default(priv_obs, obs.new_zeros(shape(obs, '... d').replace(d = self.dim_priv_obs)))
-
-        proprio = self.proprio_encoder(self.proprio_norm(torch.cat((obs, priv_obs, past_action), dim = -1)))
+        proprio = self.proprio_encoder(self.proprio_norm(torch.cat((obs, past_action), dim = -1)))
 
         scene_embed = self.scene_encoder(scene) if exists(scene) else proprio.new_zeros(shape(proprio, '... d').replace(d = self.dim_scene_embed))
 
         return torch.cat((proprio, scene_embed), dim = -1)
 
+    def encode_critic(self, obs, priv_obs = None, scene = None, past_action = None, has_past_actions = None, *, actor_embed = None):
+        # asymmetric critic encoding: shared unprivileged features + privileged state
+
+        if not exists(actor_embed):
+            actor_embed = self.encode_actor(obs, scene, past_action, has_past_actions)
+
+        if self.dim_priv_obs == 0:
+            return actor_embed
+
+        priv_obs = default(priv_obs, obs.new_zeros(shape(obs, '... d').replace(d = self.dim_priv_obs)))
+        priv_embed = self.priv_encoder(self.priv_norm(priv_obs))
+
+        return torch.cat((actor_embed, priv_embed), dim = -1)
+
+    def encode(self, obs, priv_obs = None, scene = None, past_action = None, has_past_actions = None):
+        return self.encode_critic(obs, priv_obs, scene, past_action, has_past_actions)
+
     def forward(self, obs, priv_obs = None, scene = None, past_action = None, has_past_actions = None, block_ids = None):
         # obs - (..., dim_obs) proprioception, scene - (..., whatever the scene encoder takes)
+        # priv_obs - (..., dim_priv_obs) privileged state, routed strictly to the critic
         # returns the action distribution of the block policy, and the value
 
         assert_shape(obs, '... d', d = self.dim_obs)
 
-        embed = self.encode(obs, priv_obs, scene, past_action, has_past_actions)
+        actor_embed = self.encode_actor(obs, scene, past_action, has_past_actions)
+        critic_embed = self.encode_critic(obs, priv_obs, scene, past_action, has_past_actions, actor_embed = actor_embed)
 
-        action_params = rearrange(self.actor(embed), '... (a two) -> ... a two', two = 2)
-        value = rearrange(self.critic(embed), '... 1 -> ...')
+        action_params = rearrange(self.actor(actor_embed), '... (a two) -> ... a two', two = 2)
+        value = rearrange(self.critic(critic_embed), '... 1 -> ...')
 
         # the mean / concentration beta over the action bounds, with the block temperature applied to the
         # concentration before the unimodal correction, as `Beta.forward` would
@@ -173,7 +203,7 @@ class ActorCritic(Module):
         return action, dist.log_prob(action).sum(dim = -1), value
 
     def value(self, *args, **kwargs):
-        return rearrange(self.critic(self.encode(*args, **kwargs)), '... 1 -> ...')
+        return rearrange(self.critic(self.encode_critic(*args, **kwargs)), '... 1 -> ...')
 
     def evaluate_actions(self, obs, actions, **kwargs):
         dist, value = self(obs, **kwargs)

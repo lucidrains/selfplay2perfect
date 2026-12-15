@@ -29,6 +29,10 @@ $ python examples/train_play2perfect_supermimic.py --mode=supermimic
 $ python examples/train_play2perfect_supermimic.py --mode=ppo
 $ python examples/train_play2perfect_supermimic.py --mode=hpo
 
+# single-stage asymmetric actor-critic with 3-camera VisionSimba (privileged critic + world model, zero teacher distillation)
+$ python examples/train_pick_and_place_vision.py --use_vision=True
+$ python examples/train_play2perfect_supermimic.py --use_vision=True
+
 # compare runs (6-panel plot + env-step / wall-clock speedup table)
 $ python examples/compare_play2perfect.py \
     "SuperMimic=runs/play2perfect_supermimic_alt_hpo/metrics.json" \
