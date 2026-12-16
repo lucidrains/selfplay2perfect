@@ -178,12 +178,19 @@ class Play2PerfectRunner:
             goal_pos_scale = cfg['goal_pos_scale'],
             goal_rot_max_deg = cfg['goal_rot_max_deg'],
             goal_seed = cfg['goal_seed'],
+            use_contact_aux = cfg['use_contact_aux'],
+            contact_num_bins = cfg['contact_num_bins'],
+            contact_bin_width = cfg['contact_bin_width'],
+            contact_first_contact = cfg['contact_first_contact'],
             device = cfg['device'],
         )
         self.dev = stack['device']
         self.actor, self.world_model, self.critic = stack['actor'], stack['world_model'], stack['critic']
         self.reward_fn, self.supermimic = stack['reward_fn'], stack['supermimic']
         self.wm_trainer, self.relabeler = stack['wm_trainer'], stack['relabeler']
+        self.contact_head = stack['contact_head']
+        self.contact_opt = AdamW(self.contact_head.parameters(), lr = cfg['contact_aux_lr'], weight_decay = 0.) if exists(self.contact_head) else None
+        self.contact_stats = None
         self.ema_actor = EMA(self.actor, beta = 0.96, include_online_model = False, update_after_step = 0, update_every = 1).to(self.dev)
         self.critic_opt = AdamW(self.critic.parameters(), lr = 3e-4, weight_decay = 1e-5)
         self.deploy = Play2PerfectDeployPolicy(self.actor, self.supermimic.obs_normalizer, cfg['num_envs'], self.dev, noise = 0.20)
@@ -372,6 +379,41 @@ class Play2PerfectRunner:
         )
         return self.po
 
+    def _step_contact_aux(self, actor_opt: AdamW):
+        if not exists(self.contact_head):
+            return
+
+        c = self.cfg
+        t0 = max(c['obs_window'] - 1, c['action_window'])
+        try:
+            cb = self.buffer.sample(
+                c['batch_size'],
+                horizon = t0 + self.contact_head.horizon,
+                mixture = self.recent_mix,
+                to_named_tuple = ('state', 'action', 'contacts'),
+                device = self.dev,
+            )
+        except ValueError:
+            return
+
+        a_loss, c_loss, self.contact_stats = self.contact_head.actor_critic_losses(
+            self.supermimic, cb.state, cb.action, cb.contacts, t0 = t0
+        )
+        actor_opt.zero_grad(set_to_none = True)
+        self.critic_opt.zero_grad(set_to_none = True)
+        self.contact_opt.zero_grad(set_to_none = True)
+
+        (c['contact_aux_weight'] * (a_loss + c_loss)).backward()
+        clip_grad_norm_(self.actor.parameters(), 2.0)
+        clip_grad_norm_(self.critic.parameters(), 1.0)
+        clip_grad_norm_(self.contact_head.parameters(), 1.0)
+
+        actor_opt.step()
+        self.critic_opt.step()
+        self.contact_opt.step()
+        self.ema_actor.update()
+        self.supermimic.update_ema()
+
     # phase A: differentiable world model + bptt
 
     def run_supermimic_phase(self, cycle: int) -> dict | None:
@@ -499,6 +541,8 @@ class Play2PerfectRunner:
                     clip_grad_norm_(self.critic.parameters(), 1.0)
                     self.critic_opt.step()
                     self.supermimic.update_ema()
+
+                self._step_contact_aux(actor_opt)
 
             if it % c['eval_every'] == 0 or it == sm_iters:
                 last_ev = record_eval()
@@ -743,6 +787,12 @@ def _run_asymmetric_vision(cfg: dict) -> dict:
         vis_lr = cfg['vis_lr'],
         gt_start = cfg['gt_start'],
         gt_anneal_frac = cfg['gt_anneal_frac'],
+        use_contact_aux = cfg['use_contact_aux'],
+        contact_aux_weight = cfg['contact_aux_weight'],
+        contact_num_bins = cfg['contact_num_bins'],
+        contact_bin_width = cfg['contact_bin_width'],
+        contact_first_contact = cfg['contact_first_contact'],
+        contact_aux_lr = cfg['contact_aux_lr'],
         eval_every = cfg['eval_every'],
         po_eval_every = cfg['hpo_eval_every'],
         clean_eval_reset = False,
@@ -835,6 +885,13 @@ def train(
     hpo_wm_updates: int | None = None,
     hpo_wm_replay_ratio: float | None = None,
     hpo_eval_every: int = 10,
+    # anticipatory first-contact auxiliary prediction (survival-rl)
+    use_contact_aux: bool = True,
+    contact_aux_weight: float = 0.25,
+    contact_num_bins: int = 4,
+    contact_bin_width: int = 4,
+    contact_first_contact: bool = True,
+    contact_aux_lr: float = 3e-4,
     # single-stage asymmetric 3-camera VisionSimba mode (skips teacher-to-student distillation)
     use_vision: bool = False,
     blind: bool = False,

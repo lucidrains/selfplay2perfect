@@ -2,6 +2,7 @@ import importlib
 
 from supermimic_pytorch import (
     Actor as SuperMimicActor,
+    AnticipatoryContactHead,
     Critic as SuperMimicCritic,
     HistoryWindow,
     PolicyOptimizer,

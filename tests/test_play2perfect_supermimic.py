@@ -121,7 +121,7 @@ def test_goal_invariant_world_model_and_alternating_supermimic_hpo_cycle():
         ),
     )
     deploy = Play2PerfectDeployPolicy(actor, sm.obs_normalizer, num_envs, torch.device('cpu'), noise = 0.2)
-    for _ in range(16):
+    for _ in range(20):
         cur_s = env.states.copy()
         a_np = deploy(torch.as_tensor(cur_s), random = True).numpy()
         ns, nc, term, trunc, _ = env.step(a_np, auto_reset = True)
@@ -154,6 +154,19 @@ def test_goal_invariant_world_model_and_alternating_supermimic_hpo_cycle():
     critic.zero_grad()
     c_loss.backward()
     sm.update_ema()
+
+    # 2b. Verify first-contact anticipatory contact auxiliary head (survival-rl)
+    contact_head = stack['contact_head']
+    assert contact_head.first_contact is True
+    cb = buf.sample(4, horizon = 2 + contact_head.horizon, to_named_tuple = ('state', 'action', 'contacts'), device = 'cpu')
+    ca_loss, cc_loss, c_stats = contact_head.actor_critic_losses(sm, cb.state, cb.action, cb.contacts, t0 = 2)
+    assert torch.isfinite(ca_loss) and torch.isfinite(cc_loss) and np.isfinite(c_stats.loss)
+    actor.zero_grad()
+    critic.zero_grad()
+    contact_head.zero_grad()
+    (ca_loss + cc_loss).backward()
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in actor.parameters())
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in critic.parameters())
 
     # 3. Seamless alternating handoff to Phase B: PolicyOptimizer (HPO + co-trained WM + replay)
     sm.obs_normalizer.freeze()

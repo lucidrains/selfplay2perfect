@@ -15,6 +15,7 @@ from torch_einops_utils.shape import size
 from x_mlps_pytorch.normed_mlp import MLP as NormedMLP
 
 from supermimic_pytorch import (
+    AnticipatoryContactHead,
     Critic,
     HistoryWindow,
     SuperMimic,
@@ -146,8 +147,8 @@ class Play2PerfectCritic(Critic):
             state_noise_scale = state_noise_scale,
         )
 
-    def forward(self, states: Tensor, goals = None, sim_context = None, **kwargs):
-        return super().forward(play_state_to_critic_feat(states), goals, sim_context, **kwargs)
+    def latent(self, states: Tensor, goal = None, sim_context = None, **kwargs) -> Tensor:
+        return super().latent(play_state_to_critic_feat(states), goal = goal, sim_context = sim_context, **kwargs)
 
 
 class Play2PerfectActor(Module):
@@ -162,6 +163,7 @@ class Play2PerfectActor(Module):
         super().__init__()
         self.dim_obs = DIM_OBS
         self.dim_action = DIM_ACTION
+        self.dim_hidden = int(dim_hiddens[-1])
         self.obs_window = int(obs_window)
         self.action_window = int(action_window)
         self.obs_history = HistoryWindow(obs_window, DIM_OBS, pad_mode = 'replicate')
@@ -171,10 +173,16 @@ class Play2PerfectActor(Module):
         init.orthogonal_(self.net.layers[-1][0].weight, gain = 0.01)
         init.zeros_(self.net.layers[-1][0].bias)
 
-    def forward(self, x: Tensor | tuple[Tensor, ...]) -> Tensor:
+    def latent(self, x: Tensor | tuple[Tensor, ...]) -> Tensor:
         x = torch.cat(x, dim = -1) if isinstance(x, (list, tuple)) else x
         pad = self.dim_in - size(x, '... [d]')
-        return self.net(pad_right_at_dim(x, pad, dim = -1) if pad > 0 else x).tanh()
+        x = pad_right_at_dim(x, pad, dim = -1) if pad > 0 else x
+        for layer in self.net.layers[:-1]:
+            x = layer(x)
+        return x
+
+    def forward(self, x: Tensor | tuple[Tensor, ...]) -> Tensor:
+        return self.net.final_norm(self.net.layers[-1](self.latent(x))).tanh()
 
 
 class Play2PerfectDeployPolicy:
@@ -282,6 +290,10 @@ def build_play2perfect_supermimic(
     goal_pos_scale: float = 1.0,
     goal_rot_max_deg: float = 180.0,
     goal_seed: int = 12345,
+    use_contact_aux: bool = True,
+    contact_num_bins: int = 4,
+    contact_bin_width: int = 4,
+    contact_first_contact: bool = True,
     device: str | torch.device | None = None,
 ) -> dict:
     dev = select_device(str(device) if exists(device) else None)
@@ -354,6 +366,18 @@ def build_play2perfect_supermimic(
         seed = goal_seed,
     )
 
+    contact_head = (
+        AnticipatoryContactHead.from_supermimic(
+            supermimic,
+            NUM_FINGERS,
+            num_bins = contact_num_bins,
+            bin_width = contact_bin_width,
+            first_contact = contact_first_contact,
+            num_feet = NUM_FINGERS,
+        ).to(dev)
+        if use_contact_aux else None
+    )
+
     return dict(
         device = dev,
         actor = actor,
@@ -363,6 +387,7 @@ def build_play2perfect_supermimic(
         supermimic = supermimic,
         wm_trainer = wm_trainer,
         relabeler = relabeler,
+        contact_head = contact_head,
     )
 
 # evaluation

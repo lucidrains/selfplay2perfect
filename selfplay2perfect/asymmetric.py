@@ -25,6 +25,7 @@ from torch_einops_utils import frozen, temp_eval
 from x_ppo import calc_gae, hpo_actor_loss, ppo_actor_loss
 
 from supermimic_pytorch import (
+    AnticipatoryContactHead,
     HistoryWindow,
     SuperMimic,
     WorldModel,
@@ -713,6 +714,12 @@ class AsymmetricConfig:
     bptt_vis_grad_scale: float = 0.25
     gt_start: float = 0.75
     gt_anneal_frac: float = 0.25
+    use_contact_aux: bool = True
+    contact_aux_weight: float = 0.25
+    contact_num_bins: int = 4
+    contact_bin_width: int = 4
+    contact_first_contact: bool = True
+    contact_aux_lr: float = 3e-4
     eval_every: int = 5
     po_eval_every: int = 4
     clean_eval_reset: bool = True
@@ -836,6 +843,20 @@ class AsymmetricVisionTrainer:
 
         self.ema_actor = EMA(self.actor, beta = 0.96, include_online_model = False, update_after_step = 0, update_every = 1).to(self.device)
         self.critic_opt = AdamW(self.critic.parameters(), lr = 3e-4, weight_decay = 1e-5)
+
+        self.contact_head = (
+            AnticipatoryContactHead.from_supermimic(
+                self.supermimic,
+                NUM_FINGERS,
+                num_bins = cfg.contact_num_bins,
+                bin_width = cfg.contact_bin_width,
+                first_contact = cfg.contact_first_contact,
+                num_feet = NUM_FINGERS,
+            ).to(self.device)
+            if cfg.use_contact_aux else None
+        )
+        self.contact_opt = AdamW(self.contact_head.parameters(), lr = cfg.contact_aux_lr, weight_decay = 0.) if exists(self.contact_head) else None
+        self.contact_stats = None
 
         extra_cycles = max(0, cfg.num_cycles - 1)
         wm_total = cfg.warmup_wm_updates + max(1, cfg.sm_iterations) * cfg.wm_updates + extra_cycles * cfg.sm_continue_iterations * max(1, cfg.wm_updates // 2)
@@ -1010,6 +1031,11 @@ class AsymmetricVisionTrainer:
             entry.update(
                 gt_diag_return = gt_metrics['ev_return'],
                 gt_diag_success_pct = gt_metrics['ev_success_pct'],
+            )
+        if exists(self.contact_stats):
+            entry.update(
+                contact_loss = round(self.contact_stats.loss, 5),
+                contact_acc = round(self.contact_stats.foot_acc, 4),
             )
         self.history.append(entry)
 
@@ -1281,6 +1307,47 @@ class AsymmetricVisionTrainer:
 
         self.ema_actor.update()
         self._step_wm_critic(rollout, is_first)
+        self._step_contact_aux(pol_opt, pol_params)
+
+    def _step_contact_aux(self, pol_opt: AdamW, pol_params: list[Parameter]):
+        cfg = self.cfg
+        if not exists(self.contact_head):
+            return
+
+        t0 = max(cfg.obs_window - 1, cfg.action_window)
+        seq_len = t0 + self.contact_head.horizon
+
+        try:
+            cb = self.buffer.sample(
+                cfg.batch_size,
+                horizon = seq_len,
+                mixture = self.recent_mix,
+                to_named_tuple = ('state', 'action', 'contacts'),
+                device = self.device,
+            )
+        except ValueError:
+            return
+
+        self._imag_ctx.update(step = 0, scene0 = None, bias = None, step_sigma = None)
+        a_loss, c_loss, stats = self.contact_head.actor_critic_losses(
+            self.supermimic, cb.state, cb.action, cb.contacts, t0 = t0
+        )
+        self.contact_stats = stats
+
+        pol_opt.zero_grad(set_to_none = True)
+        self.critic_opt.zero_grad(set_to_none = True)
+        self.contact_opt.zero_grad(set_to_none = True)
+
+        (cfg.contact_aux_weight * (a_loss + c_loss)).backward()
+        clip_grad_norm_(pol_params, 2.)
+        clip_grad_norm_(self.critic.parameters(), 1.)
+        clip_grad_norm_(self.contact_head.parameters(), 1.)
+
+        pol_opt.step()
+        self.critic_opt.step()
+        self.contact_opt.step()
+        self.ema_actor.update()
+        self.supermimic.update_ema()
 
     def run_world_model_phase(self, cycle: int) -> float | None:
         cfg = self.cfg

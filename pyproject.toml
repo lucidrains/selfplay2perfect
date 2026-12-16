@@ -1,6 +1,6 @@
 [project]
 name = "selfplay2perfect"
-version = "0.0.6"
+version = "0.0.7"
 description = "Play2Perfect, with self play"
 authors = [
     { name = "Phil Wang", email = "lucidrains@gmail.com" }
@@ -30,7 +30,7 @@ dependencies = [
     "env-ssl-wrapper==0.6.7",
     "mean-conc-beta>=0.2.9",
     "memmap-replay-buffer>=0.3.0",
-    "supermimic-pytorch>=0.3.2",
+    "supermimic-pytorch>=0.4.2",
     "torch>=2.5",
     "torch-einops-utils>=0.2.10",
     "tqdm>=4.66",
@@ -66,7 +66,8 @@ test = [
 pythonpath = [
     ".",
     "../env-ssl-wrapper",
-    "../supermimic-pytorch"
+    "../supermimic-pytorch",
+    "../survival-rl"
 ]
 
 [build-system]

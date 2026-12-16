@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from selfplay2perfect import (
+    AnticipatoryContactHead,
     DIM_PROPRIO,
     DIM_PROPRIO_WITH_GOAL,
     DIM_SCENE,
@@ -168,6 +169,18 @@ def test_asymmetric_vision_actor_shapes_grads_and_no_priv_guard():
         actor(dict(proprio = torch.randn(4, 2, DIM_OBS), past_act = state['past_act'], vision = state['vision']))
     with pytest.raises(AssertionError):
         actor(dict(proprio = torch.randn(4, 2, DIM_STATE), past_act = state['past_act'], vision = state['vision']))
+
+    # latent feeds AnticipatoryContactHead (first-contact default)
+
+    flat = torch.randn(4, actor.dim_in)
+    h = actor.latent(flat)
+    assert h.shape == (4, actor.dim_hidden)
+    head = AnticipatoryContactHead(dim = actor.dim_hidden, num_actions = actor.dim_action, num_contacts = 5, num_bins = 4, bin_width = 4, num_feet = 5)
+    assert head.first_contact is True
+    tg, mk = head.targets((torch.rand(4, 16, 5) > 0.7).float())
+    c_loss, c_stats = head(h, torch.randn(4, actor.dim_action), targets = tg, mask = mk, return_stats = True)
+    assert torch.isfinite(c_loss) and np.isfinite(c_stats.loss)
+    c_loss.backward()
 
 @pytest.mark.parametrize('method', ('ppo', 'hpo'))
 def test_asymmetric_vision_policy_optimizer_end_to_end(method):

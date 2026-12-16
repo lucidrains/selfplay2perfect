@@ -468,6 +468,8 @@ class Play2PerfectVisionActor(Module):
         self.num_views = num_views
         self.include_goal = include_goal
 
+        self.dim_action = DIM_ACTION
+        self.dim_hidden = int(dim_hiddens[-1])
         self.dim_proprio = DIM_PROPRIO_WITH_GOAL if include_goal else DIM_PROPRIO
         self.dim_obs_flat = obs_window * DIM_OBS
         self.dim_act_flat = action_window * DIM_ACTION
@@ -593,6 +595,23 @@ class Play2PerfectVisionActor(Module):
         act_flat = rearrange(past_actions, '... w d -> ... (w d)')
         return self.net(cat((obs_flat, act_flat), dim = -1)).tanh()
 
+    def _flat_features(self, x: Tensor | tuple[Tensor, ...]) -> Tensor:
+        flat = cat(x, dim = -1) if isinstance(x, (list, tuple)) else x
+        pad = self.dim_in - size(flat, '... [d]')
+        if pad > 0:
+            flat = pad_right_at_dim(flat, pad, dim = -1)
+
+        obs_w = rearrange(flat[..., :self.dim_obs_flat], '... (w d) -> ... w d', w = self.obs_window, d = DIM_OBS)
+        act_flat = flat[..., self.dim_obs_flat : self.dim_obs_flat + self.dim_act_flat]
+        norm_obs_flat = rearrange(self.obs_norm.normalize(obs_w), '... w d -> ... (w d)')
+        return cat((norm_obs_flat, act_flat), dim = -1)
+
+    def latent(self, x: Tensor | tuple[Tensor, ...]) -> Tensor:
+        h = self._flat_features(x)
+        for layer in self.net.layers[:-1]:
+            h = layer(h)
+        return h
+
     def forward(
         self,
         x: Tensor | tuple[Tensor, ...] | dict[str, Tensor],
@@ -621,19 +640,7 @@ class Play2PerfectVisionActor(Module):
 
         # flat (obs_window, past_actions) path used by SuperMimic WM-BPTT
 
-        flat = cat(x, dim = -1) if isinstance(x, (list, tuple)) else x
-        lead_shape = flat.shape[:-1]
-        flat_2d = flat.reshape(-1, flat.shape[-1])
-
-        pad = self.dim_in - size(flat_2d, '... [d]')
-        if pad > 0:
-            flat_2d = pad_right_at_dim(flat_2d, pad, dim = -1)
-
-        obs_w = rearrange(flat_2d[:, :self.dim_obs_flat], 'b (w d) -> b w d', w = self.obs_window, d = DIM_OBS)
-        act_flat = flat_2d[:, self.dim_obs_flat : self.dim_obs_flat + self.dim_act_flat]
-        norm_obs_flat = rearrange(self.obs_norm.normalize(obs_w), 'b w d -> b (w d)')
-
-        return self.net(cat((norm_obs_flat, act_flat), dim = -1)).tanh().reshape(*lead_shape, DIM_ACTION)
+        return self.net.final_norm(self.net.layers[-1](self.latent(x))).tanh()
 
 def vision_actor_from_config(config: dict) -> Play2PerfectVisionActor:
     kwargs = dict(config)
